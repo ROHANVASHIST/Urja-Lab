@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CompareView } from './components/CompareView';
 import { ComponentCutoutModal } from './components/ComponentCutoutModal';
 import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
+import { LandingPage } from './components/LandingPage';
 import { LibraryView } from './components/LibraryView';
 import { ValidationView } from './components/ValidationView';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
@@ -36,7 +37,7 @@ import {
 } from './physics/types';
 import { EnergyViewport } from './scene/EnergyViewport';
 
-type ViewMode = 'lab' | 'library' | 'compare' | 'validation';
+type ViewMode = 'landing' | 'lab' | 'library' | 'compare' | 'validation';
 
 const STORAGE_BASELINE_KEY = 'urjalab_baseline_v1';
 
@@ -87,7 +88,7 @@ export default function App() {
     [initialHash, initialSystemId],
   );
 
-  const [view, setView] = useState<ViewMode>('lab');
+  const [view, setView] = useState<ViewMode>(initialHash ? 'lab' : 'landing');
   const [systemId, setSystemId] = useState<SystemId>(initialSystemId);
   const [params, setParams] = useState<Record<string, number>>(initialParams);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('controls');
@@ -380,6 +381,23 @@ export default function App() {
   const primaryFault = activeModule.faults[0];
   const primaryFaultActive = primaryFault && activeFaults.some((f) => f.id === primaryFault.id);
 
+  if (view === 'landing') {
+    return (
+      <LandingPage
+        onEnterLab={(targetId) => {
+          if (targetId && targetId !== systemId) {
+            handleSelectSystem(targetId);
+          } else {
+            setView('lab');
+          }
+        }}
+        onOpenLibrary={() => setView('library')}
+        onOpenCompare={() => setView('compare')}
+        onOpenValidation={() => setView('validation')}
+      />
+    );
+  }
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#f4f6f9] text-slate-900">
       {/* Strict 3-Zone Top Navigation Bar */}
@@ -387,8 +405,9 @@ export default function App() {
         {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
-          onClick={() => setView('lab')}
+          onClick={() => setView('landing')}
           className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          title="Return to Urja Lab home page"
         >
           Urja Lab
         </button>
@@ -767,6 +786,10 @@ export default function App() {
                   params={params}
                   output={currentOutput}
                   onParamChange={handleParamChange}
+                  onSelectPart={(pid) => {
+                    setSelectedPartId(pid);
+                    setCutoutPartId(pid);
+                  }}
                   onClose={() => setCutoutPartId(null)}
                 />
               );
