@@ -1,16 +1,19 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Eye,
+  Gauge,
   Layers,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
-  RotateCcw,
   RefreshCw,
+  RotateCcw,
   Scissors,
   SlidersHorizontal,
   X,
@@ -19,8 +22,9 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ComponentAnatomy, getComponentAnatomy } from '../physics/componentAnatomy';
 import { getPartFlowStages, SYSTEM_FLOW_STAGES } from '../physics/flowStages';
-import { PartDoc, SimulationOutput, SystemModule } from '../physics/types';
+import { PartDoc, SimulationOutput, SystemId, SystemModule } from '../physics/types';
 import { buildEnergySystemScene } from '../scene/builders';
 import { createProceduralTextures } from '../scene/textures';
 
@@ -34,54 +38,64 @@ interface ComponentCutoutModalProps {
   onClose: () => void;
 }
 
+type SliceAxis = 'off' | 'x' | 'y' | 'z';
+
 /**
- * Derive a readable interior engineering label when hovering individual meshes
- * inside the zoomed cutaway viewport.
+ * Derive a rich engineering sub-assembly label when hovering individual meshes
+ * inside the zoomed cutaway viewport, backed by the real ComponentAnatomy map
+ * for ALL 80 components across ALL 30 systems.
  */
-function inferSubPartLabel(mesh: THREE.Mesh, partDoc: PartDoc | undefined): { name: string; detail: string } {
+function inferSubPartLabel(
+  mesh: THREE.Mesh,
+  systemId: SystemId,
+  partDoc: PartDoc | undefined,
+  meshIndex: number,
+): { name: string; detail: string; stateLine: string } {
+  const anatomy = partDoc ? getComponentAnatomy(systemId, partDoc.id) : undefined;
+  const sub =
+    anatomy && anatomy.subAssemblies.length > 0
+      ? anatomy.subAssemblies[meshIndex % anatomy.subAssemblies.length]
+      : undefined;
+
   if (mesh.userData.subPartName) {
     return {
       name: String(mesh.userData.subPartName),
-      detail: partDoc ? partDoc.name : 'Internal Assembly',
+      detail: partDoc ? `${partDoc.name}${sub ? ` · ${sub.material}` : ''}` : 'Internal Assembly',
+      stateLine: sub?.stateHere ?? (anatomy?.operatingEnvelope || 'Internal cutaway element'),
     };
   }
-  const geoType = mesh.geometry?.type ?? '';
-  const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
-  const col = mat && 'color' in mat && mat.color ? `#${mat.color.getHexString()}` : '';
-  const hex = col.toLowerCase();
-  const isTransparent = Boolean(mat && mat.transparent && mat.opacity < 0.7);
-  const isGlow = Boolean(mat && mat.emissiveIntensity > 0.25 && mat.emissive && mat.emissive.getHex() !== 0);
 
-  let geomLabel = 'Structural Element';
-  if (geoType.includes('Torus')) geomLabel = isGlow ? 'Magnetic / Coil Ring' : 'Seal / Ring Flange';
-  else if (geoType.includes('Cylinder')) geomLabel = isTransparent ? 'Cutaway Outer Vessel' : 'Cylindrical Core / Rotor / Pipe';
-  else if (geoType.includes('Sphere')) geomLabel = isGlow ? 'Active Flow / Energy Node' : 'Spherical Vessel / Dome';
-  else if (geoType.includes('Capsule')) geomLabel = 'Pressurized Storage Vessel';
-  else if (geoType.includes('Lathe')) geomLabel = 'Contoured Shell / Shroud';
-  else if (geoType.includes('Extrude')) geomLabel = 'Profiled Airfoil / Fin';
-  else if (geoType.includes('Cone')) geomLabel = 'Nozzle / Valve Cone';
-  else if (geoType.includes('Box')) {
-    if (isTransparent) geomLabel = 'Outer Enclosure Cutaway';
-    else if (isGlow) geomLabel = 'Active Core / Status Interface';
-    else if (hex === '#c2692a') geomLabel = 'Copper Busbar / Winding';
-    else geomLabel = 'Plate / Structural Module';
+  if (sub && partDoc) {
+    return {
+      name: sub.name,
+      detail: `${sub.material} · ${sub.function}`,
+      stateLine: `State: ${sub.stateHere}`,
+    };
   }
 
   if (partDoc) {
     return {
-      name: `${partDoc.name}`,
-      detail: `${geomLabel} · ${partDoc.role}`,
+      name: partDoc.name,
+      detail: `${partDoc.role} · Cutaway interior`,
+      stateLine: anatomy?.operatingEnvelope ?? 'Active system component',
     };
   }
-  return { name: geomLabel, detail: 'Connected system context' };
+
+  return {
+    name: 'Connected Assembly',
+    detail: 'Surrounding system context',
+    stateLine: 'Fade or hide with Solo Part',
+  };
 }
 
 /**
  * Large near-fullscreen zoomed cutaway window layered on top of the main system.
- * Includes cursor-following hover naming for EVERY part/sub-part inside the
- * zoomed view, Solo vs Context Cutaway, Cutaway Shell, Flows, Play/Pause,
- * Auto-Rotate, Reset Zoom, Prev/Next Part switching, collapsible side panel,
- * live parameter sliders, and explicit Exit to System button.
+ * Features:
+ * - Real-time 3D Cross-Section Slice Plane (Off / X / Y / Z + live position slider)
+ * - Context shell opacity slider & Solo Part isolation
+ * - Cursor-following hover naming backed by ALL 80 components' real sub-assemblies
+ * - Full Cutaway Anatomy, Key Specs, Materials, Envelope, Fuel & Phase Changes,
+ *   Live Parameters, Failure Modes, Governing Equations, and Research References.
  */
 export function ComponentCutoutModal({
   module,
@@ -106,11 +120,19 @@ export function ComponentCutoutModal({
   const [panelOpen, setPanelOpen] = useState(true);
   const [resetCamCount, setResetCamCount] = useState(0);
 
+  // Real-time cross-section slicing controls
+  const [sliceAxis, setSliceAxis] = useState<SliceAxis>('off');
+  const [slicePos, setSlicePos] = useState(0.5);
+  const [contextOpacity, setContextOpacity] = useState(0.14);
+
   const soloRef = useRef(soloMode);
   const cutawayRef = useRef(cutawayShell);
   const showFlowsRef = useRef(showFlows);
   const playingRef = useRef(playing);
   const autoRotateRef = useRef(autoRotate);
+  const sliceAxisRef = useRef<SliceAxis>(sliceAxis);
+  const slicePosRef = useRef(slicePos);
+  const contextOpacityRef = useRef(contextOpacity);
   const signalsRef = useRef(output.signals);
   const onSelectPartRef = useRef(onSelectPart);
   const resetTriggerRef = useRef<(() => void) | null>(null);
@@ -120,9 +142,13 @@ export function ComponentCutoutModal({
   showFlowsRef.current = showFlows;
   playingRef.current = playing;
   autoRotateRef.current = autoRotate;
+  sliceAxisRef.current = sliceAxis;
+  slicePosRef.current = slicePos;
+  contextOpacityRef.current = contextOpacity;
   signalsRef.current = output.signals;
   onSelectPartRef.current = onSelectPart;
 
+  const anatomy: ComponentAnatomy | undefined = getComponentAnatomy(module.id, part.id);
   const flowStages = getPartFlowStages(module.id, part.id);
   const allSystemStages = SYSTEM_FLOW_STAGES[module.id] ?? [];
   const relatedParams = part.relatedParamIds?.length
@@ -155,6 +181,7 @@ export function ComponentCutoutModal({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    renderer.localClippingEnabled = true;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
@@ -184,7 +211,7 @@ export function ComponentCutoutModal({
     rim.position.set(-10, 8, -10);
     scene.add(rim);
 
-    // Tight framing around selected component
+    // Tight bounding box around the focused component
     const box = new THREE.Box3();
     handle.group.updateMatrixWorld(true);
     handle.group.traverse((child) => {
@@ -198,6 +225,7 @@ export function ComponentCutoutModal({
     if (box.isEmpty()) {
       center.set(...(part.focusTarget ?? handle.defaultTarget));
       size.set(3.2, 2.8, 3.2);
+      box.setFromCenterAndSize(center, size);
     } else {
       box.getCenter(center);
       box.getSize(size);
@@ -210,6 +238,25 @@ export function ComponentCutoutModal({
       center.z + dist * 0.85,
     );
 
+    // Live adjustable cross-section clipping plane + visual guide sheet
+    const clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 999);
+    const sliceGuideGeo = new THREE.PlaneGeometry(maxDim * 1.35, maxDim * 1.35);
+    const sliceGuideMat = new THREE.MeshBasicMaterial({
+      color: '#1d4ed8',
+      transparent: true,
+      opacity: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const sliceGuide = new THREE.Mesh(sliceGuideGeo, sliceGuideMat);
+    const sliceBorder = new THREE.LineSegments(
+      new THREE.EdgesGeometry(sliceGuideGeo),
+      new THREE.LineBasicMaterial({ color: '#1d4ed8', transparent: true, opacity: 0.7 }),
+    );
+    sliceGuide.add(sliceBorder);
+    sliceGuide.visible = false;
+    scene.add(sliceGuide);
+
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 140);
     camera.position.copy(defaultPos);
 
@@ -217,7 +264,7 @@ export function ComponentCutoutModal({
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.autoRotateSpeed = 1.6;
-    controls.minDistance = 0.75;
+    controls.minDistance = 0.65;
     controls.maxDistance = 30;
     controls.target.copy(center);
     controls.update();
@@ -228,32 +275,46 @@ export function ComponentCutoutModal({
       controls.update();
     };
 
-    // Collect non-target meshes for Solo vs Context Cutaway
+    // Separate target meshes (for cross-section slicing & sub-assembly indexing)
+    // and context meshes (for smooth opacity fading / solo isolation)
+    const targetMeshes: THREE.Mesh[] = [];
+    const targetMaterials = new Set<THREE.MeshStandardMaterial>();
     const otherMeshes: THREE.Mesh[] = [];
-    const savedOpacities = new Map<THREE.MeshStandardMaterial, { opacity: number; transparent: boolean; depthWrite: boolean }>();
     const allHoverables: THREE.Object3D[] = [];
+    const meshIndexMap = new Map<THREE.Mesh, number>();
+    const partCounters = new Map<string, number>();
+
     handle.group.traverse((child) => {
       const m = child as THREE.Mesh;
       if (!m.isMesh) return;
+      const pId = (m.userData.partId as string | undefined) ?? '__ctx';
+      const idx = partCounters.get(pId) ?? 0;
+      partCounters.set(pId, idx + 1);
+      meshIndexMap.set(m, idx);
+
       const isTarget = m.userData.partId === part.id;
       const isFlowOrHelper = Boolean(m.userData.noHighlight);
       if (!isFlowOrHelper) allHoverables.push(m);
-      if (!isTarget && !isFlowOrHelper) {
+
+      if (isTarget) {
+        targetMeshes.push(m);
+        // Clone materials on target so clipping & double-sided cutaway only affect focused part
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        const cloned = mats.map((raw) => {
+          const c = raw.clone() as THREE.MeshStandardMaterial;
+          c.side = THREE.DoubleSide;
+          targetMaterials.add(c);
+          return c;
+        });
+        m.material = Array.isArray(m.material) ? cloned : cloned[0];
+      } else if (!isFlowOrHelper) {
         otherMeshes.push(m);
-        const mat = m.material as THREE.MeshStandardMaterial;
-        if (mat && !savedOpacities.has(mat)) {
-          savedOpacities.set(mat, {
-            opacity: mat.opacity ?? 1,
-            transparent: Boolean(mat.transparent),
-            depthWrite: mat.depthWrite ?? true,
-          });
-        }
       }
     });
 
     handle.setHighlight(part.id);
 
-    // Cursor-following hover naming for EVERY part and sub-mesh inside the zoomed cutaway!
+    // Cursor-following hover naming backed by real sub-assemblies
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let dragging = false;
@@ -298,19 +359,18 @@ export function ComponentCutoutModal({
 
       const tip = tooltipRef.current;
       if (tip) {
-        const tx = Math.min(rect.width - 250, Math.max(12, ev.clientX - rect.left + 16));
-        const ty = Math.min(rect.height - 80, Math.max(12, ev.clientY - rect.top + 16));
+        const tx = Math.min(rect.width - 285, Math.max(12, ev.clientX - rect.left + 16));
+        const ty = Math.min(rect.height - 96, Math.max(12, ev.clientY - rect.top + 16));
         tip.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
       }
 
       raycaster.setFromCamera(pointer, camera);
-      const visibleCandidates = allHoverables.filter((o) => o.visible);
-      const hits = raycaster.intersectObjects(visibleCandidates, false);
+      const hits = raycaster.intersectObjects(allHoverables.filter((o) => o.visible), false);
       if (hits.length > 0) {
         const mesh = hits[0].object as THREE.Mesh;
         const hitPartId = mesh.userData.partId as string | undefined;
         const pDoc = hitPartId ? module.parts.find((p) => p.id === hitPartId) : undefined;
-        const info = inferSubPartLabel(mesh, pDoc);
+        const info = inferSubPartLabel(mesh, module.id, pDoc, meshIndexMap.get(mesh) ?? 0);
         const stage = hitPartId ? allSystemStages.find((s) => s.partId === hitPartId) : undefined;
         renderer.domElement.style.cursor = 'pointer';
         if (tip && tipTitleRef.current && tipSubRef.current && tipMediumRef.current) {
@@ -320,8 +380,8 @@ export function ComponentCutoutModal({
               ? `${info.detail} · Click to focus here`
               : info.detail;
           tipMediumRef.current.textContent = stage
-            ? `Flow: ${stage.medium} (${stage.state})`
-            : 'Internal cutaway geometry';
+            ? `${info.stateLine} · Flow: ${stage.medium}`
+            : info.stateLine;
           tip.style.opacity = '1';
         }
       } else {
@@ -358,17 +418,61 @@ export function ComponentCutoutModal({
 
       handle.update(signalsRef.current, elapsed, dt, cutawayRef.current, showFlowsRef.current);
 
+      // Update live cross-section clipping plane on focused component
+      const axis = sliceAxisRef.current;
+      if (axis === 'off') {
+        sliceGuide.visible = false;
+        targetMaterials.forEach((mat) => {
+          if (mat.clippingPlanes && mat.clippingPlanes.length > 0) {
+            mat.clippingPlanes = [];
+            mat.needsUpdate = true;
+          }
+        });
+      } else {
+        const t = Math.max(0.05, Math.min(0.95, slicePosRef.current));
+        sliceGuide.visible = true;
+        if (axis === 'x') {
+          const xVal = box.min.x + size.x * t;
+          clipPlane.set(new THREE.Vector3(-1, 0, 0), xVal);
+          sliceGuide.position.set(xVal, center.y, center.z);
+          sliceGuide.rotation.set(0, Math.PI / 2, 0);
+        } else if (axis === 'y') {
+          const yVal = box.min.y + size.y * t;
+          clipPlane.set(new THREE.Vector3(0, -1, 0), yVal);
+          sliceGuide.position.set(center.x, yVal, center.z);
+          sliceGuide.rotation.set(-Math.PI / 2, 0, 0);
+        } else {
+          const zVal = box.min.z + size.z * t;
+          clipPlane.set(new THREE.Vector3(0, 0, -1), zVal);
+          sliceGuide.position.set(center.x, center.y, zVal);
+          sliceGuide.rotation.set(0, 0, 0);
+        }
+        targetMaterials.forEach((mat) => {
+          if (!mat.clippingPlanes || mat.clippingPlanes.length === 0) {
+            mat.clippingPlanes = [clipPlane];
+            mat.needsUpdate = true;
+          }
+        });
+      }
+
+      // Fade or hide context neighbors smoothly
       const solo = soloRef.current;
+      const ctxOp = contextOpacityRef.current;
       for (const om of otherMeshes) {
-        om.visible = !solo;
-        if (!solo) {
+        om.visible = !solo && ctxOp > 0.01;
+        if (om.visible) {
           const mat = om.material as THREE.MeshStandardMaterial;
           if (mat) {
-            mat.transparent = true;
-            mat.opacity = 0.14;
-            mat.depthWrite = false;
+            mat.transparent = ctxOp < 0.99;
+            mat.opacity = ctxOp;
+            mat.depthWrite = ctxOp > 0.7;
           }
         }
+      }
+
+      // Ensure target meshes remain clickable when hidden check runs
+      for (const tm of targetMeshes) {
+        tm.visible = true;
       }
 
       controls.autoRotate = autoRotateRef.current;
@@ -387,6 +491,8 @@ export function ComponentCutoutModal({
       renderer.domElement.removeEventListener('pointerup', onUp);
       renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerleave', hideTip);
+      sliceGuideGeo.dispose();
+      sliceGuideMat.dispose();
       handle.group.traverse((child) => {
         const m = child as THREE.Mesh;
         if (m.isMesh) {
@@ -406,18 +512,18 @@ export function ComponentCutoutModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Zoomed cutaway inspector for ${part.name}`}
     >
-      <div className="flex h-[94vh] w-[96vw] max-w-[1600px] flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl">
-        {/* Top Header with Prev/Next Component Switcher, Panel Toggle, and Exit */}
+      <div className="flex h-[94vh] w-[96vw] max-w-[1620px] flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl">
+        {/* Top Header */}
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
           <div className="flex items-center gap-3 min-w-0">
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-blue-700 truncate">
-                {module.name} · Cutout Detail · {part.role}
+                {module.name} · {anatomy?.category ?? 'Cutout Detail'} · {part.role}
               </div>
               <h2 className="truncate text-base font-semibold text-slate-900">{part.name}</h2>
             </div>
@@ -452,7 +558,6 @@ export function ComponentCutoutModal({
               type="button"
               onClick={() => setPanelOpen((o) => !o)}
               className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-              title={panelOpen ? 'Expand 3D cutaway to full width' : 'Show component details panel'}
             >
               {panelOpen ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
               {panelOpen ? 'Expand 3D' : 'Show Details'}
@@ -471,22 +576,22 @@ export function ComponentCutoutModal({
 
         {/* Main Split Body */}
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          {/* Left: Enlarged Interactive Zoomed Cutaway 3D Stage */}
-          <div className="relative min-h-[320px] flex-1 bg-[#eef2f7] overflow-hidden">
+          {/* Left: Interactive 3D Cutaway Viewport with Live Cross-Section Slicer */}
+          <div className="relative min-h-[340px] flex-1 bg-[#eef2f7] overflow-hidden">
             <div ref={mountRef} className="h-full w-full cursor-grab" />
 
-            {/* Cursor-Following Hover Tooltip Inside Zoomed Cutout */}
+            {/* Zero-Lag Cursor-Following Sub-Part Hover Tooltip */}
             <div
               ref={tooltipRef}
               style={{ opacity: 0, transition: 'opacity 110ms ease' }}
-              className="pointer-events-none absolute top-0 left-0 z-20 max-w-[260px] rounded-md border border-slate-300 bg-white/95 px-3 py-2 shadow-lg"
+              className="pointer-events-none absolute top-0 left-0 z-20 max-w-[285px] rounded-md border border-slate-300 bg-white/95 px-3 py-2 shadow-lg"
             >
               <div ref={tipTitleRef} className="text-xs font-semibold leading-tight text-slate-900" />
-              <div ref={tipSubRef} className="mt-0.5 text-[10.5px] leading-tight text-slate-600" />
+              <div ref={tipSubRef} className="mt-0.5 text-[10.5px] leading-snug text-slate-600" />
               <div ref={tipMediumRef} className="mt-1 border-t border-slate-100 pt-1 text-[10px] font-medium text-blue-700" />
             </div>
 
-            {/* Expanded Viewport Control Bar (Top Left) */}
+            {/* Top Control Bar */}
             <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
               <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
                 <button
@@ -523,7 +628,7 @@ export function ComponentCutoutModal({
                   }`}
                 >
                   <Scissors className="h-3 w-3" />
-                  Cutaway Shell
+                  Shell Cutaway
                 </button>
                 <button
                   type="button"
@@ -570,21 +675,146 @@ export function ComponentCutoutModal({
               </div>
             </div>
 
-            <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-white/92 px-2.5 py-1 text-[10.5px] text-slate-600 shadow-xs">
-              Hover any part or sub-mesh to see its name & medium · Click connected part to jump · Esc to exit
+            {/* Bottom Live Cross-Section Slice Plane & Context Fade Dock */}
+            <div className="pointer-events-auto absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2.5 rounded-md border border-slate-200/95 bg-white/95 px-3 py-1.5 shadow-sm text-[11px]">
+                <span className="font-semibold text-slate-700">Cross-Section Slice:</span>
+                <div className="flex items-center gap-0.5 rounded bg-slate-100 p-0.5">
+                  {(['off', 'x', 'y', 'z'] as SliceAxis[]).map((ax) => (
+                    <button
+                      key={ax}
+                      type="button"
+                      onClick={() => setSliceAxis(ax)}
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase cursor-pointer ${
+                        sliceAxis === ax
+                          ? 'bg-blue-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {ax}
+                    </button>
+                  ))}
+                </div>
+
+                {sliceAxis !== 'off' && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="range"
+                      min={0.08}
+                      max={0.92}
+                      step={0.01}
+                      value={slicePos}
+                      onChange={(e) => setSlicePos(Number(e.target.value))}
+                      aria-label="Cross-section slice depth"
+                      className="w-24 accent-blue-700 cursor-pointer"
+                    />
+                    <span className="font-mono text-[10px] tabular-nums text-slate-600">
+                      {Math.round(slicePos * 100)}%
+                    </span>
+                  </div>
+                )}
+
+                {!soloMode && (
+                  <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2.5">
+                    <span className="text-slate-500">Neighbors:</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.45}
+                      step={0.02}
+                      value={contextOpacity}
+                      onChange={(e) => setContextOpacity(Number(e.target.value))}
+                      aria-label="Context neighbor opacity"
+                      className="w-16 accent-slate-700 cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="hidden rounded bg-white/90 px-2.5 py-1 text-[10.5px] text-slate-600 shadow-xs sm:block">
+                Hover interior sub-parts for name · Slice with X/Y/Z · Esc to exit
+              </div>
             </div>
           </div>
 
-          {/* Right: Collapsible Component Detail & Live Controls Panel */}
+          {/* Right: Deep Cutaway Engineering Details Panel */}
           {panelOpen && (
-            <aside className="lab-scroll w-full overflow-y-auto border-t border-slate-200 bg-white p-5 lg:w-[372px] lg:shrink-0 lg:border-t-0 lg:border-l">
-              <p className="text-xs leading-relaxed text-slate-600">{part.summary}</p>
+            <aside className="lab-scroll w-full overflow-y-auto border-t border-slate-200 bg-white p-5 lg:w-[420px] lg:shrink-0 lg:border-t-0 lg:border-l">
+              <p className="text-xs leading-relaxed text-slate-700">{part.summary}</p>
 
-              {/* Stage Medium / Fuel / Phase Transformation */}
+              {/* Key Engineering Specs (2x2 crisp grid) */}
+              {anatomy && (
+                <section className="mt-4 grid grid-cols-2 gap-2 rounded-md border border-slate-200 bg-slate-50 p-3">
+                  {anatomy.specs.map((sp) => (
+                    <div key={sp.label}>
+                      <div className="text-[10px] font-medium text-slate-500">{sp.label}</div>
+                      <div className="mt-0.5 font-mono text-[11px] font-semibold text-slate-900 tabular-nums">
+                        {sp.value}
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              {/* Internal Cutaway Sub-Assemblies */}
+              {anatomy && (
+                <section className="mt-4 border-t border-slate-200 pt-3.5">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Cpu className="h-3.5 w-3.5 text-blue-700" />
+                    Cutaway Internal Anatomy ({anatomy.subAssemblies.length} Sub-Parts)
+                  </h3>
+                  <div className="mt-2 space-y-2">
+                    {anatomy.subAssemblies.map((sa, idx) => (
+                      <div
+                        key={sa.name}
+                        className="rounded-md border border-slate-200 bg-white p-2.5 text-[11px] leading-snug"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-slate-900">
+                            {idx + 1}. {sa.name}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-blue-700">
+                            {sa.material}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-slate-700">{sa.function}</p>
+                        <div className="mt-1 text-[10px] font-medium text-teal-800">
+                          Active state: {sa.stateHere}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Operating Envelope & Materials */}
+              {anatomy && (
+                <section className="mt-4 border-t border-slate-200 pt-3.5 space-y-2 text-[11px]">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Gauge className="h-3.5 w-3.5 text-slate-500" />
+                    Operating Envelope & Materials
+                  </h3>
+                  <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Envelope
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10.5px] text-slate-900">
+                      {anatomy.operatingEnvelope}
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Construction Materials
+                    </div>
+                    <div className="mt-0.5 text-slate-700 leading-snug">{anatomy.materials}</div>
+                  </div>
+                </section>
+              )}
+
+              {/* Fuel, Flow & What Changed */}
               <section className="mt-4 border-t border-slate-200 pt-3.5">
                 <h3 className="text-xs font-semibold text-slate-900">Fuel, Flow & What Changed</h3>
 
-                {/* Clickable Full System Phase Chain */}
                 {allSystemStages.length > 1 && (
                   <div className="mt-2 flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-50/70 p-1.5">
                     {allSystemStages.map((st, idx) => {
@@ -663,7 +893,7 @@ export function ComponentCutoutModal({
                 </div>
               </section>
 
-              {/* Interactive Live Parameters Linked to This Component */}
+              {/* Live Component Parameters */}
               <section className="mt-4 border-t border-slate-200 pt-3.5">
                 <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
@@ -698,6 +928,24 @@ export function ComponentCutoutModal({
                   })}
                 </div>
               </section>
+
+              {/* Failure Modes & Diagnostics */}
+              {anatomy && (
+                <section className="mt-4 border-t border-slate-200 pt-3.5">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                    Failure Modes & Diagnostics
+                  </h3>
+                  <div className="mt-2 space-y-1.5">
+                    {anatomy.failureModes.map((fm) => (
+                      <div key={fm.mode} className="rounded border border-amber-200/80 bg-amber-50/60 px-2.5 py-2 text-[11px]">
+                        <div className="font-semibold text-amber-950">{fm.mode}</div>
+                        <div className="mt-0.5 text-amber-900/85">{fm.symptom}</div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {/* Active Governing Equations */}
               <section className="mt-4 border-t border-slate-200 pt-3.5">

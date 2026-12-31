@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { getComponentAnatomy } from '../physics/componentAnatomy';
 import { getPartFlowStages } from '../physics/flowStages';
 import { PREDICTION_CHALLENGES } from '../physics/predictions';
 import { SimulationOutput, SystemModule } from '../physics/types';
@@ -43,6 +44,7 @@ export function ExplainPanel({
   const selectedPart =
     module.parts.find((p) => p.id === selectedPartId) ?? module.parts[0];
   const partFlowStages = getPartFlowStages(module.id, selectedPart.id);
+  const partAnatomy = getComponentAnatomy(module.id, selectedPart.id);
 
   // Predict-then-run local state (resets cleanly per system)
   const challenge = PREDICTION_CHALLENGES[module.id];
@@ -128,6 +130,45 @@ export function ExplainPanel({
           )}
         </div>
         <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{selectedPart.summary}</p>
+
+        {partAnatomy && (
+          <div className="mt-3.5 space-y-2.5">
+            <div className="grid grid-cols-2 gap-2 rounded-md border border-slate-200 bg-slate-50 p-2.5">
+              {partAnatomy.specs.map((sp) => (
+                <div key={sp.label}>
+                  <div className="text-[10px] font-medium text-slate-500">{sp.label}</div>
+                  <div className="font-mono text-[10.5px] font-semibold text-slate-900 tabular-nums">
+                    {sp.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-md border border-slate-200 bg-white p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-slate-800">
+                  Cutaway Sub-Parts ({partAnatomy.subAssemblies.length})
+                </h4>
+                <span className="text-[10px] text-slate-500">{partAnatomy.category}</span>
+              </div>
+              <div className="mt-2 space-y-1.5">
+                {partAnatomy.subAssemblies.map((sa, idx) => (
+                  <div key={sa.name} className="border-t border-slate-100 pt-1.5 first:border-t-0 first:pt-0 text-[10.5px] leading-snug">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-semibold text-slate-800">
+                        {idx + 1}. {sa.name}
+                      </span>
+                      <span className="shrink-0 font-mono text-[9.5px] text-blue-700">
+                        {sa.material}
+                      </span>
+                    </div>
+                    <div className="text-slate-600">{sa.function}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {partFlowStages.length > 0 && (
           <div className="mt-3.5 space-y-2">

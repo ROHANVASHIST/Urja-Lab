@@ -10,6 +10,7 @@ import { SYSTEM_LIST, SYSTEM_MODULES } from '../physics/catalogue';
 import { SYSTEM_FLOW_STAGES } from '../physics/flowStages';
 import { SystemId } from '../physics/types';
 import { EnergyViewport } from '../scene/EnergyViewport';
+import { UrjaLabLogo } from './UrjaLabLogo';
 
 interface LandingPageProps {
   onEnterLab: (systemId?: SystemId) => void;
@@ -115,9 +116,7 @@ export function LandingPage({
     <div className="lab-scroll min-h-screen w-full overflow-y-auto bg-[#f4f6f9] text-slate-900">
       {/* Clean 3-Zone Header */}
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-6 border-b border-slate-200 bg-white/95 px-6">
-        <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-          Urja Lab
-        </span>
+        <UrjaLabLogo size={30} />
         <nav className="hidden items-center gap-6 sm:flex" aria-label="Primary">
           <button
             type="button"

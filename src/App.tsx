@@ -24,6 +24,7 @@ import { ComponentCutoutModal } from './components/ComponentCutoutModal';
 import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
 import { LandingPage } from './components/LandingPage';
 import { LibraryView } from './components/LibraryView';
+import { UrjaLabLogo } from './components/UrjaLabLogo';
 import { ValidationView } from './components/ValidationView';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
 import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
@@ -404,14 +405,14 @@ export default function App() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#f4f6f9] text-slate-900">
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-5">
-        {/* Zone 1: Single text element wordmark */}
+        {/* Zone 1: Brand logo mark & wordmark */}
         <button
           type="button"
           onClick={() => setView('landing')}
-          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          className="whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30 rounded-md"
           title="Return to Urja Lab home page"
         >
-          Urja Lab
+          <UrjaLabLogo size={28} />
         </button>
 
         {/* Zone 2: 4 clean single-line text nav links */}
