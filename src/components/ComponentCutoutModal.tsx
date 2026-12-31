@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   BookOpen,
@@ -6,8 +7,10 @@ import {
   ChevronRight,
   Cpu,
   Eye,
+  Flame,
   Gauge,
   Layers,
+  MapPin,
   PanelRightClose,
   PanelRightOpen,
   Pause,
@@ -24,15 +27,31 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ComponentAnatomy, getComponentAnatomy } from '../physics/componentAnatomy';
 import { getPartFlowStages, SYSTEM_FLOW_STAGES } from '../physics/flowStages';
-import { PartDoc, SimulationOutput, SystemId, SystemModule } from '../physics/types';
+import { ActiveFault, PartDoc, SimulationOutput, SystemId, SystemModule } from '../physics/types';
 import { buildEnergySystemScene } from '../scene/builders';
 import { createProceduralTextures } from '../scene/textures';
+import {
+  computePartBaseField,
+  computePartOverlayValue,
+  computeSystemCondition,
+  formatFieldReading,
+  OverlayMode,
+  sampleOverlayColor,
+  STRESS_LEGEND_CSS,
+  THERMAL_LEGEND_CSS,
+} from '../scene/thermalMap';
+
+// Reusable scratch objects (zero GC inside render loop)
+const _cutoutColor = new THREE.Color();
+const _cutoutProjVec = new THREE.Vector3();
+const _cutoutBox = new THREE.Box3();
 
 interface ComponentCutoutModalProps {
   module: SystemModule;
   part: PartDoc;
   params: Record<string, number>;
   output: SimulationOutput;
+  activeFaults?: ActiveFault[];
   onParamChange: (id: string, value: number) => void;
   onSelectPart?: (partId: string) => void;
   onClose: () => void;
@@ -102,6 +121,7 @@ export function ComponentCutoutModal({
   part,
   params,
   output,
+  activeFaults = [],
   onParamChange,
   onSelectPart,
   onClose,
@@ -119,6 +139,10 @@ export function ComponentCutoutModal({
   const [autoRotate, setAutoRotate] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [resetCamCount, setResetCamCount] = useState(0);
+  const [showPins, setShowPins] = useState(true);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>('off');
+  const [explodedAmt, setExplodedAmt] = useState(0);
+  const [activeSubIdx, setActiveSubIdx] = useState<number | null>(null);
 
   // Real-time cross-section slicing controls
   const [sliceAxis, setSliceAxis] = useState<SliceAxis>('off');
@@ -130,23 +154,42 @@ export function ComponentCutoutModal({
   const showFlowsRef = useRef(showFlows);
   const playingRef = useRef(playing);
   const autoRotateRef = useRef(autoRotate);
+  const showPinsRef = useRef(showPins);
+  const overlayModeRef = useRef<OverlayMode>(overlayMode);
+  const explodedRef = useRef(explodedAmt);
   const sliceAxisRef = useRef<SliceAxis>(sliceAxis);
   const slicePosRef = useRef(slicePos);
   const contextOpacityRef = useRef(contextOpacity);
   const signalsRef = useRef(output.signals);
+  const warningsRef = useRef(output.warnings);
+  const activeFaultsRef = useRef(activeFaults);
+  const operatingToneRef = useRef(output.operatingTone);
   const onSelectPartRef = useRef(onSelectPart);
   const resetTriggerRef = useRef<(() => void) | null>(null);
+  const pinRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const subCardRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   soloRef.current = soloMode;
   cutawayRef.current = cutawayShell;
   showFlowsRef.current = showFlows;
   playingRef.current = playing;
   autoRotateRef.current = autoRotate;
+  showPinsRef.current = showPins;
+  overlayModeRef.current = overlayMode;
+  explodedRef.current = explodedAmt;
   sliceAxisRef.current = sliceAxis;
   slicePosRef.current = slicePos;
   contextOpacityRef.current = contextOpacity;
   signalsRef.current = output.signals;
+  warningsRef.current = output.warnings;
+  activeFaultsRef.current = activeFaults;
+  operatingToneRef.current = output.operatingTone;
   onSelectPartRef.current = onSelectPart;
+
+  useEffect(() => {
+    setActiveSubIdx(null);
+    setExplodedAmt(0);
+  }, [part.id]);
 
   const anatomy: ComponentAnatomy | undefined = getComponentAnatomy(module.id, part.id);
   const flowStages = getPartFlowStages(module.id, part.id);
@@ -312,6 +355,45 @@ export function ComponentCutoutModal({
       }
     });
 
+    // Save baseline local positions and radial explode vectors for target meshes
+    handle.group.updateMatrixWorld(true);
+    const explodeData = targetMeshes.map((m, i) => {
+      const worldCenter = new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3());
+      const dir = worldCenter.clone().sub(center);
+      if (dir.lengthSq() < 0.01) {
+        const ang = (i / Math.max(1, targetMeshes.length)) * Math.PI * 2;
+        dir.set(Math.cos(ang) * 0.85, (i % 3 - 1) * 0.45, Math.sin(ang) * 0.85);
+      } else {
+        dir.normalize();
+      }
+      const baseLocal = m.position.clone();
+      const parentQuat = m.parent
+        ? m.parent.getWorldQuaternion(new THREE.Quaternion()).invert()
+        : new THREE.Quaternion();
+      const localDir = dir.clone().applyQuaternion(parentQuat);
+      return { mesh: m, baseLocal, localDir };
+    });
+
+    // Compute anchor points for up to 4 clickable 3D callout pins
+    const pinAnchorTargets = [0, 1, 2, 3].map((pinIdx) => {
+      if (targetMeshes.length > 0) {
+        const mesh = targetMeshes[pinIdx % targetMeshes.length];
+        return { mesh, fallback: center.clone().add(new THREE.Vector3((pinIdx - 1.5) * 0.45, (pinIdx % 2 === 0 ? 0.5 : -0.35), 0)) };
+      }
+      return { mesh: null as THREE.Mesh | null, fallback: center.clone().add(new THREE.Vector3((pinIdx - 1.5) * 0.45, (pinIdx % 2 === 0 ? 0.5 : -0.35), 0)) };
+    });
+
+    const origMatColors = new Map<THREE.MeshStandardMaterial, { color: THREE.Color; emissive: THREE.Color; ei: number }>();
+    targetMaterials.forEach((mat) => {
+      if ('color' in mat) {
+        origMatColors.set(mat, {
+          color: mat.color.clone(),
+          emissive: mat.emissive ? mat.emissive.clone() : new THREE.Color(0x000000),
+          ei: mat.emissiveIntensity ?? 0,
+        });
+      }
+    });
+
     handle.setHighlight(part.id);
 
     // Cursor-following hover naming backed by real sub-assemblies
@@ -470,6 +552,64 @@ export function ComponentCutoutModal({
         }
       }
 
+      // Apply Exploded Assembly displacement smoothly
+      const expDist = explodedRef.current * maxDim * 0.48;
+      for (const ed of explodeData) {
+        ed.mesh.position.copy(ed.baseLocal).addScaledVector(ed.localDir, expDist);
+      }
+
+      // Apply live Thermal / Mechanical Stress color overlay inside zoomed cutout
+      const curOverlay = overlayModeRef.current;
+      const cond = computeSystemCondition(
+        signalsRef.current,
+        warningsRef.current,
+        activeFaultsRef.current,
+        operatingToneRef.current,
+      );
+      if (curOverlay !== 'off') {
+        const partBase = computePartBaseField(
+          part,
+          module.id,
+          Math.max(0, partIdx),
+          module.parts.length,
+          signalsRef.current,
+          warningsRef.current,
+          activeFaultsRef.current,
+          curOverlay,
+          operatingToneRef.current,
+        );
+        let i = 0;
+        const matCount = Math.max(1, targetMaterials.size);
+        targetMaterials.forEach((mat) => {
+          const saved = origMatColors.get(mat);
+          const localNorm = matCount > 1 ? i / (matCount - 1) : 0.5;
+          const u = computePartOverlayValue(
+            partBase,
+            localNorm,
+            elapsed,
+            cond.hasFault,
+            cond.isPeak,
+            i,
+          );
+          sampleOverlayColor(curOverlay, u, _cutoutColor);
+          if (saved) mat.color.copy(saved.color).lerp(_cutoutColor, 0.88);
+          else mat.color.copy(_cutoutColor);
+          if (mat.emissive) {
+            mat.emissive.copy(_cutoutColor);
+            mat.emissiveIntensity = u * (cond.hasFault ? 0.42 : cond.isPeak ? 0.28 : 0.18);
+          }
+          i++;
+        });
+      } else {
+        origMatColors.forEach((saved, mat) => {
+          mat.color.copy(saved.color);
+          if (mat.emissive) {
+            mat.emissive.copy(saved.emissive);
+            mat.emissiveIntensity = saved.ei;
+          }
+        });
+      }
+
       // Ensure target meshes remain clickable when hidden check runs
       for (const tm of targetMeshes) {
         tm.visible = true;
@@ -478,6 +618,42 @@ export function ComponentCutoutModal({
       controls.autoRotate = autoRotateRef.current;
       controls.update();
       renderer.render(scene, camera);
+
+      // Project clickable 3D Callout Pins onto screen space without React re-renders
+      const rectW = container.clientWidth;
+      const rectH = container.clientHeight;
+      const showP = showPinsRef.current;
+      for (let i = 0; i < pinAnchorTargets.length; i++) {
+        const el = pinRefs.current[i];
+        if (!el) continue;
+        if (!showP) {
+          el.style.opacity = '0';
+          el.style.pointerEvents = 'none';
+          continue;
+        }
+        const target = pinAnchorTargets[i];
+        if (target.mesh) {
+          target.mesh.updateMatrixWorld(true);
+          _cutoutBox.setFromObject(target.mesh).getCenter(_cutoutProjVec);
+          if (pinAnchorTargets.filter((t) => t.mesh === target.mesh).length > 1) {
+            _cutoutProjVec.y += (i - 1.5) * (maxDim * 0.18);
+          }
+        } else {
+          _cutoutProjVec.copy(target.fallback);
+        }
+        _cutoutProjVec.project(camera);
+        if (_cutoutProjVec.z > 1 || _cutoutProjVec.z < -1) {
+          el.style.opacity = '0';
+          el.style.pointerEvents = 'none';
+        } else {
+          const px = (_cutoutProjVec.x * 0.5 + 0.5) * rectW;
+          const py = (-_cutoutProjVec.y * 0.5 + 0.5) * rectH;
+          el.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, -50%)`;
+          el.style.opacity = '1';
+          el.style.pointerEvents = 'auto';
+        }
+      }
+
       rafId = requestAnimationFrame(tick);
     };
     tick();
@@ -591,6 +767,44 @@ export function ComponentCutoutModal({
               <div ref={tipMediumRef} className="mt-1 border-t border-slate-100 pt-1 text-[10px] font-medium text-blue-700" />
             </div>
 
+            {/* Clickable Labeled 3D Callout Pins Anchored to Sub-Parts */}
+            {anatomy &&
+              anatomy.subAssemblies.slice(0, 4).map((sa, idx) => {
+                const isSelected = activeSubIdx === idx;
+                return (
+                  <button
+                    key={sa.name}
+                    ref={(el) => {
+                      pinRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    onClick={() => {
+                      setActiveSubIdx(idx);
+                      setPanelOpen(true);
+                      window.setTimeout(() => {
+                        subCardRefs.current[idx]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 60);
+                    }}
+                    style={{ opacity: 0 }}
+                    className={`absolute top-0 left-0 z-10 inline-flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold shadow-md transition-colors cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'border-blue-800 bg-blue-700 text-white'
+                        : 'border-slate-300 bg-white/95 text-slate-900 hover:border-blue-600'
+                    }`}
+                    title={`Inspect sub-part: ${sa.name}`}
+                  >
+                    <span
+                      className={`flex h-4 w-4 items-center justify-center rounded-full font-mono text-[9.5px] ${
+                        isSelected ? 'bg-white text-blue-800' : 'bg-blue-700 text-white'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <span className="max-w-[115px] truncate pr-1">{sa.name}</span>
+                  </button>
+                );
+              })}
+
             {/* Top Control Bar */}
             <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
               <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
@@ -641,6 +855,44 @@ export function ComponentCutoutModal({
                 >
                   Flows
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPins((p) => !p)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium shadow-xs cursor-pointer ${
+                    showPins
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-white'
+                  }`}
+                >
+                  <MapPin className="h-3 w-3" />
+                  Pins
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverlayMode((m) => (m === 'thermal' ? 'off' : 'thermal'))}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium shadow-xs cursor-pointer ${
+                    overlayMode === 'thermal'
+                      ? 'border-orange-600 bg-orange-600 text-white'
+                      : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-white'
+                  }`}
+                  title="Overlay live thermal distribution"
+                >
+                  <Flame className="h-3 w-3" />
+                  Thermal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverlayMode((m) => (m === 'stress' ? 'off' : 'stress'))}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium shadow-xs cursor-pointer ${
+                    overlayMode === 'stress'
+                      ? 'border-rose-700 bg-rose-700 text-white'
+                      : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-white'
+                  }`}
+                  title="Overlay live mechanical stress distribution"
+                >
+                  <Activity className="h-3 w-3" />
+                  Stress
+                </button>
               </div>
 
               <div className="pointer-events-auto flex items-center gap-1.5">
@@ -674,6 +926,59 @@ export function ComponentCutoutModal({
                 </button>
               </div>
             </div>
+
+            {/* Cutout Overlay Scale Bar */}
+            {overlayMode !== 'off' && (() => {
+              const cond = computeSystemCondition(
+                output.signals,
+                output.warnings,
+                activeFaults,
+                output.operatingTone,
+              );
+              const val = computePartBaseField(
+                part,
+                module.id,
+                Math.max(0, partIdx),
+                module.parts.length,
+                output.signals,
+                output.warnings,
+                activeFaults,
+                overlayMode,
+                output.operatingTone,
+              );
+              return (
+                <div className="pointer-events-none absolute bottom-16 left-3 z-10 w-[196px] rounded-md border border-slate-200 bg-white/95 px-2.5 py-1.5 shadow-sm text-[10px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">
+                      {overlayMode === 'stress' ? 'Mechanical Stress' : 'Thermal Field'}
+                    </span>
+                    <span
+                      className={`rounded px-1 py-0.5 font-mono text-[8.5px] font-semibold uppercase ${
+                        cond.hasFault
+                          ? 'bg-red-100 text-red-800'
+                          : cond.isPeak
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {cond.hasFault ? 'Fault' : cond.isPeak ? 'Peak' : 'Nom.'}
+                    </span>
+                  </div>
+                  <div
+                    className="mt-1 h-2 w-full rounded-xs"
+                    style={{
+                      background: overlayMode === 'stress' ? STRESS_LEGEND_CSS : THERMAL_LEGEND_CSS,
+                    }}
+                  />
+                  <div className="mt-0.5 flex justify-between font-mono text-[9px] text-slate-600">
+                    <span>{formatFieldReading(0.12, overlayMode, module.id)}</span>
+                    <span className="font-semibold text-slate-900">
+                      {formatFieldReading(val, overlayMode, module.id)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Bottom Live Cross-Section Slice Plane & Context Fade Dock */}
             <div className="pointer-events-auto absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
@@ -714,6 +1019,23 @@ export function ComponentCutoutModal({
                   </div>
                 )}
 
+                <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2.5">
+                  <span className="font-semibold text-slate-700">Explode:</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={explodedAmt}
+                    onChange={(e) => setExplodedAmt(Number(e.target.value))}
+                    aria-label="Exploded assembly separation"
+                    className="w-20 accent-blue-700 cursor-pointer"
+                  />
+                  <span className="w-8 font-mono text-[10px] tabular-nums text-slate-600">
+                    {Math.round(explodedAmt * 100)}%
+                  </span>
+                </div>
+
                 {!soloMode && (
                   <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2.5">
                     <span className="text-slate-500">Neighbors:</span>
@@ -732,7 +1054,7 @@ export function ComponentCutoutModal({
               </div>
 
               <div className="hidden rounded bg-white/90 px-2.5 py-1 text-[10.5px] text-slate-600 shadow-xs sm:block">
-                Hover interior sub-parts for name · Slice with X/Y/Z · Esc to exit
+                Click numbered pins · Explode & Slice X/Y/Z · Esc to exit
               </div>
             </div>
           </div>
@@ -764,25 +1086,36 @@ export function ComponentCutoutModal({
                     Cutaway Internal Anatomy ({anatomy.subAssemblies.length} Sub-Parts)
                   </h3>
                   <div className="mt-2 space-y-2">
-                    {anatomy.subAssemblies.map((sa, idx) => (
-                      <div
-                        key={sa.name}
-                        className="rounded-md border border-slate-200 bg-white p-2.5 text-[11px] leading-snug"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-slate-900">
-                            {idx + 1}. {sa.name}
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-blue-700">
-                            {sa.material}
-                          </span>
+                    {anatomy.subAssemblies.map((sa, idx) => {
+                      const highlighted = activeSubIdx === idx;
+                      return (
+                        <div
+                          key={sa.name}
+                          ref={(el) => {
+                            subCardRefs.current[idx] = el;
+                          }}
+                          onClick={() => setActiveSubIdx(idx)}
+                          className={`rounded-md border p-2.5 text-[11px] leading-snug transition-colors cursor-pointer ${
+                            highlighted
+                              ? 'border-blue-700 bg-blue-50/70 ring-1 ring-blue-600/25'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-semibold text-slate-900">
+                              {idx + 1}. {sa.name}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-blue-700">
+                              {sa.material}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-slate-700">{sa.function}</p>
+                          <div className="mt-1 text-[10px] font-medium text-teal-800">
+                            Active state: {sa.stateHere}
+                          </div>
                         </div>
-                        <p className="mt-1 text-slate-700">{sa.function}</p>
-                        <div className="mt-1 text-[10px] font-medium text-teal-800">
-                          Active state: {sa.stateHere}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </section>
               )}

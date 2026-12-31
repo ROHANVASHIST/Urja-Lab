@@ -1,11 +1,42 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getPartFlowStages } from '../physics/flowStages';
-import { PartDoc, SystemId } from '../physics/types';
+import { ActiveFault, OutputMetric, PartDoc, SystemId, WarningItem } from '../physics/types';
 import { buildEnergySystemScene, SceneHandle } from './builders';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
+import {
+  computeOverlaySummary,
+  computePartBaseField,
+  computePartOverlayValue,
+  computeSystemCondition,
+  formatFieldReading,
+  OverlayMode,
+  sampleOverlayColor,
+  STRESS_LEGEND_CSS,
+  THERMAL_LEGEND_CSS,
+} from './thermalMap';
+
+// Reusable scratch objects at module scope (zero GC in render loop)
+const _tmpColor = new THREE.Color();
+const _tmpFaultColor = new THREE.Color('#dc2626');
+const _tmpPeakColor = new THREE.Color('#f59e0b');
+const _meshBox = new THREE.Box3();
+
+interface CachedMeshEntry {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  spatialNorm: number;
+  seed: number;
+}
+
+interface OriginalMatState {
+  color: THREE.Color;
+  emissive: THREE.Color;
+  ei: number;
+  roughness: number;
+}
 
 interface EnergyViewportProps {
   systemId: SystemId;
@@ -15,6 +46,14 @@ interface EnergyViewportProps {
   cutaway: boolean;
   showFlows: boolean;
   playing: boolean;
+  overlayMode?: OverlayMode;
+  /** @deprecated Prefer overlayMode */
+  thermalOverlay?: boolean;
+  activeFaults?: ActiveFault[];
+  warnings?: WarningItem[];
+  operatingTone?: 'nominal' | 'limited' | 'warning' | 'fault';
+  showHudGauges?: boolean;
+  headlineMetrics?: OutputMetric[];
   resetToken: number;
   focusTarget: [number, number, number] | null;
   onSelectPart: (partId: string | null) => void;
@@ -44,16 +83,26 @@ export function EnergyViewport({
   cutaway,
   showFlows,
   playing,
+  overlayMode,
+  thermalOverlay = false,
+  activeFaults = [],
+  warnings = [],
+  operatingTone,
+  showHudGauges = false,
+  headlineMetrics,
   resetToken,
   focusTarget,
   onSelectPart,
   onOpenCutout,
 }: EnergyViewportProps) {
+  const effectiveOverlayMode: OverlayMode = overlayMode ?? (thermalOverlay ? 'thermal' : 'off');
+
   const mountRef = useRef<HTMLDivElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tipNameRef = useRef<HTMLDivElement | null>(null);
   const tipRoleRef = useRef<HTMLDivElement | null>(null);
   const tipFlowRef = useRef<HTMLDivElement | null>(null);
+  const tipStressRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
   // Store latest mutable props in refs so React updates never rebuild the WebGL scene
@@ -63,9 +112,18 @@ export function EnergyViewport({
   const cutawayRef = useRef(cutaway);
   const showFlowsRef = useRef(showFlows);
   const playingRef = useRef(playing);
+  const overlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
+  const activeFaultsRef = useRef<ActiveFault[]>(activeFaults);
+  const warningsRef = useRef<WarningItem[]>(warnings);
+  const operatingToneRef = useRef(operatingTone);
   const selectedPartRef = useRef(selectedPartId);
   const onSelectPartRef = useRef(onSelectPart);
   const onOpenCutoutRef = useRef(onOpenCutout);
+
+  const originalColorsRef = useRef<Map<THREE.MeshStandardMaterial, OriginalMatState>>(new Map());
+  const cachedMeshesRef = useRef<CachedMeshEntry[]>([]);
+  const overlayBlendRef = useRef(0);
+  const lastOverlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
 
   systemIdRef.current = systemId;
   partsRef.current = parts;
@@ -73,6 +131,10 @@ export function EnergyViewport({
   cutawayRef.current = cutaway;
   showFlowsRef.current = showFlows;
   playingRef.current = playing;
+  overlayModeRef.current = effectiveOverlayMode;
+  activeFaultsRef.current = activeFaults;
+  warningsRef.current = warnings;
+  operatingToneRef.current = operatingTone;
   selectedPartRef.current = selectedPartId;
   onSelectPartRef.current = onSelectPart;
   onOpenCutoutRef.current = onOpenCutout;
@@ -81,6 +143,51 @@ export function EnergyViewport({
   const rootSceneRef = useRef<THREE.Scene | null>(null);
   const texturesRef = useRef<ProceduralTextureSet | null>(null);
   const cameraGoalRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
+
+  const overlaySummary = useMemo(
+    () =>
+      computeOverlaySummary(
+        parts,
+        systemId,
+        signals,
+        warnings,
+        activeFaults,
+        effectiveOverlayMode,
+        operatingTone,
+      ),
+    [activeFaults, effectiveOverlayMode, operatingTone, parts, signals, systemId, warnings],
+  );
+
+  // Build cached mesh metadata list for fast zero-GC overlay shading
+  const cacheSceneMeshes = (group: THREE.Group) => {
+    const origMap = originalColorsRef.current;
+    origMap.clear();
+    const list: CachedMeshEntry[] = [];
+    group.updateMatrixWorld(true);
+    const fullBox = new THREE.Box3().setFromObject(group);
+    const spanY = Math.max(0.5, fullBox.max.y - fullBox.min.y);
+    let seedIdx = 0;
+
+    group.traverse((child) => {
+      const m = child as THREE.Mesh;
+      if (!m.isMesh || m.userData.noHighlight) return;
+      const mat = m.material as THREE.MeshStandardMaterial;
+      if (!mat || !('color' in mat)) return;
+      if (!origMap.has(mat)) {
+        origMap.set(mat, {
+          color: mat.color.clone(),
+          emissive: mat.emissive ? mat.emissive.clone() : new THREE.Color(0x000000),
+          ei: mat.emissiveIntensity ?? 0,
+          roughness: mat.roughness ?? 0.5,
+        });
+      }
+      _meshBox.setFromObject(m);
+      const midY = (_meshBox.min.y + _meshBox.max.y) * 0.5;
+      const spatialNorm = Math.max(0, Math.min(1, (midY - fullBox.min.y) / spanY));
+      list.push({ mesh: m, mat, spatialNorm, seed: seedIdx++ });
+    });
+    cachedMeshesRef.current = list;
+  };
 
   // Reset camera when requested
   useEffect(() => {
@@ -133,6 +240,8 @@ export function EnergyViewport({
     const handle = buildEnergySystemScene(systemId, tex);
     scene.add(handle.group);
     sceneHandleRef.current = handle;
+    cacheSceneMeshes(handle.group);
+    overlayBlendRef.current = 0;
     handle.setHighlight(selectedPartRef.current);
 
     if (tooltipRef.current) tooltipRef.current.style.opacity = '0';
@@ -247,6 +356,7 @@ export function EnergyViewport({
     const initHandle = buildEnergySystemScene(systemId, textures);
     scene.add(initHandle.group);
     sceneHandleRef.current = initHandle;
+    cacheSceneMeshes(initHandle.group);
     camera.position.set(...initHandle.defaultCameraPos);
     controls.target.set(...initHandle.defaultTarget);
     controls.update();
@@ -349,6 +459,37 @@ export function EnergyViewport({
               tipFlowRef.current.style.display = 'none';
             }
           }
+          if (tipStressRef.current) {
+            const oMode = overlayModeRef.current;
+            const cond = computeSystemCondition(
+              signalsRef.current,
+              warningsRef.current,
+              activeFaultsRef.current,
+              operatingToneRef.current,
+            );
+            if (oMode !== 'off' || cond.hasFault || cond.isPeak) {
+              const effMode: OverlayMode = oMode === 'off' ? 'thermal' : oMode;
+              const pIdx = Math.max(0, partsRef.current.findIndex((p) => p.id === partDoc.id));
+              const fieldVal = computePartBaseField(
+                partDoc,
+                systemIdRef.current,
+                pIdx,
+                partsRef.current.length,
+                signalsRef.current,
+                warningsRef.current,
+                activeFaultsRef.current,
+                effMode,
+                operatingToneRef.current,
+              );
+              const reading = formatFieldReading(fieldVal, effMode, systemIdRef.current);
+              const tag = cond.hasFault && fieldVal >= 0.72 ? ' · Fault Hotspot' : cond.isPeak && fieldVal >= 0.7 ? ' · Peak Load' : '';
+              tipStressRef.current.textContent = `${effMode === 'stress' ? 'Stress' : 'Thermal'}: ${reading}${tag}`;
+              tipStressRef.current.style.color = fieldVal >= 0.78 ? '#b91c1c' : fieldVal >= 0.56 ? '#b45309' : '#0f766e';
+              tipStressRef.current.style.display = 'block';
+            } else {
+              tipStressRef.current.style.display = 'none';
+            }
+          }
           tip.style.opacity = '1';
         }
         handle.setHighlight(partId ?? selectedPartRef.current);
@@ -448,6 +589,118 @@ export function EnergyViewport({
           cutawayRef.current,
           showFlowsRef.current,
         );
+
+        // Apply live Thermal / Mechanical Stress & automatic Peak/Fault color overlays
+        const origMap = originalColorsRef.current;
+        const cachedMeshes = cachedMeshesRef.current;
+        const reqMode = overlayModeRef.current;
+        const cond = computeSystemCondition(
+          signalsRef.current,
+          warningsRef.current,
+          activeFaultsRef.current,
+          operatingToneRef.current,
+        );
+
+        const targetBlend = reqMode !== 'off' ? 1 : 0;
+        if (reqMode !== lastOverlayModeRef.current && reqMode !== 'off') {
+          lastOverlayModeRef.current = reqMode;
+        }
+        overlayBlendRef.current = THREE.MathUtils.damp(overlayBlendRef.current, targetBlend, 7.5, dt);
+        const blend = overlayBlendRef.current;
+        const activeOverlay: OverlayMode = reqMode !== 'off' ? reqMode : lastOverlayModeRef.current;
+
+        const hasPassiveAlert = reqMode === 'off' && (cond.hasFault || cond.isPeak);
+        if (blend > 0.004 || hasPassiveAlert) {
+          const partList = partsRef.current;
+          const sysId = systemIdRef.current;
+          const warns = warningsRef.current;
+          const faults = activeFaultsRef.current;
+          const tone = operatingToneRef.current;
+          const totalParts = partList.length;
+
+          // First compute base field once per part for speed & zero redundant regex work
+          const partFieldCache = new Map<string, number>();
+          for (let i = 0; i < totalParts; i++) {
+            const p = partList[i];
+            partFieldCache.set(
+              p.id,
+              computePartBaseField(
+                p,
+                sysId,
+                i,
+                totalParts,
+                signalsRef.current,
+                warns,
+                faults,
+                activeOverlay === 'off' ? 'thermal' : activeOverlay,
+                tone,
+              ),
+            );
+          }
+
+          for (let i = 0; i < cachedMeshes.length; i++) {
+            const entry = cachedMeshes[i];
+            const saved = origMap.get(entry.mat);
+            if (!saved) continue;
+            const pid = entry.mesh.userData.partId as string | undefined;
+            const baseVal = pid && partFieldCache.has(pid) ? partFieldCache.get(pid)! : 0.25 + cond.loadFactor * 0.35;
+            const fieldVal = computePartOverlayValue(
+              baseVal,
+              entry.spatialNorm,
+              elapsedSim,
+              cond.hasFault,
+              cond.isPeak,
+              entry.seed,
+            );
+
+            if (blend > 0.004) {
+              sampleOverlayColor(activeOverlay, fieldVal, _tmpColor);
+              entry.mat.color.copy(saved.color).lerp(_tmpColor, blend * 0.88);
+              if (entry.mat.emissive) {
+                const emBoost = cond.hasFault && fieldVal > 0.7 ? 0.42 : cond.isPeak && fieldVal > 0.68 ? 0.28 : 0.16;
+                entry.mat.emissive.copy(saved.emissive).lerp(_tmpColor, blend);
+                entry.mat.emissiveIntensity = saved.ei * (1 - blend) + fieldVal * emBoost * blend;
+              }
+              entry.mat.roughness = THREE.MathUtils.lerp(saved.roughness, Math.max(0.24, saved.roughness * 0.78), blend);
+            } else if (hasPassiveAlert) {
+              // Subtle automatic fault/peak hotspot glow even when full overlay is Off
+              const threshold = cond.hasFault ? 0.62 : 0.76;
+              if (fieldVal > threshold) {
+                const normAlert = Math.min(1, (fieldVal - threshold) / (1 - threshold));
+                const pulse = cond.hasFault
+                  ? 0.55 + 0.45 * Math.sin(elapsedSim * 5.8 + entry.seed * 0.9)
+                  : 0.35 + 0.25 * Math.sin(elapsedSim * 2.5 + entry.seed * 0.6);
+                const alertColor = cond.hasFault ? _tmpFaultColor : _tmpPeakColor;
+                const amt = normAlert * (cond.hasFault ? 0.5 : 0.24) * pulse;
+                entry.mat.color.copy(saved.color).lerp(alertColor, amt * 0.45);
+                if (entry.mat.emissive) {
+                  entry.mat.emissive.copy(saved.emissive).lerp(alertColor, Math.min(1, amt * 1.4));
+                  entry.mat.emissiveIntensity = Math.max(saved.ei, amt * (cond.hasFault ? 0.72 : 0.38));
+                }
+              } else {
+                entry.mat.color.copy(saved.color);
+                if (entry.mat.emissive) {
+                  entry.mat.emissive.copy(saved.emissive);
+                  entry.mat.emissiveIntensity = saved.ei;
+                }
+                entry.mat.roughness = saved.roughness;
+              }
+            }
+          }
+        } else {
+          // Fully restore PBR material state when idle & overlay Off
+          for (let i = 0; i < cachedMeshes.length; i++) {
+            const entry = cachedMeshes[i];
+            const saved = origMap.get(entry.mat);
+            if (!saved) continue;
+            entry.mat.color.copy(saved.color);
+            if (entry.mat.emissive) {
+              entry.mat.emissive.copy(saved.emissive);
+              entry.mat.emissiveIntensity = saved.ei;
+            }
+            entry.mat.roughness = saved.roughness;
+          }
+        }
       }
 
       renderer.render(scene, camera);
@@ -505,6 +758,76 @@ export function EnergyViewport({
         className="h-full w-full select-none outline-none"
         aria-label="Interactive 3D energy system viewport. Hover any component to see its name, click to inspect, double-click to open zoomed cutaway."
       />
+      {/* Live Thermal / Mechanical Stress Colormap Legend & Telemetry */}
+      {(effectiveOverlayMode !== 'off' || overlaySummary.condition.hasFault) && (
+        <div className="pointer-events-none absolute bottom-28 left-4 z-10 w-[212px] rounded-md border border-slate-200/95 bg-white/95 px-3 py-2 shadow-sm text-[10px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-800">
+              {effectiveOverlayMode === 'stress'
+                ? 'Mechanical Stress'
+                : effectiveOverlayMode === 'thermal'
+                  ? 'Thermal Field'
+                  : 'Fault Hotspot Alert'}
+            </span>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[8.5px] font-semibold uppercase tracking-wide ${
+                overlaySummary.condition.hasFault
+                  ? 'bg-red-100 text-red-800'
+                  : overlaySummary.condition.isPeak
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {overlaySummary.condition.hasFault
+                ? 'Fault'
+                : overlaySummary.condition.isPeak
+                  ? 'Peak'
+                  : 'Nominal'}
+            </span>
+          </div>
+          <div
+            className="mt-1.5 h-2.5 w-full rounded-xs border border-slate-200/70"
+            style={{
+              background:
+                effectiveOverlayMode === 'stress' ? STRESS_LEGEND_CSS : THERMAL_LEGEND_CSS,
+            }}
+          />
+          <div className="mt-0.5 flex justify-between font-mono text-[9px] text-slate-500">
+            <span>{overlaySummary.minDisplay}</span>
+            <span>{overlaySummary.midDisplay}</span>
+            <span className="font-semibold text-slate-800">{overlaySummary.peakDisplay}</span>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-1 text-[9.5px] text-slate-600">
+            <span className="truncate">
+              {effectiveOverlayMode === 'stress' ? 'Peak:' : 'Hotspot:'}{' '}
+              <strong className="font-semibold text-slate-900">
+                {overlaySummary.hottestPartName}
+              </strong>
+            </span>
+            <span className="font-mono text-[9px] text-slate-500 shrink-0">
+              {Math.round(overlaySummary.peakField * 100)}%
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Optional On-Canvas Live Numeric Gauges */}
+      {showHudGauges && headlineMetrics && headlineMetrics.length > 0 && (
+        <div className="pointer-events-none absolute top-20 left-4 z-10 grid grid-cols-2 gap-1.5 rounded-md border border-slate-200/90 bg-white/92 p-2 shadow-sm">
+          {headlineMetrics.slice(0, 4).map((m) => (
+            <div key={m.id} className="min-w-[88px] rounded bg-slate-50/90 px-2 py-1">
+              <div className="truncate text-[9.5px] font-medium text-slate-500">{m.label}</div>
+              <div className="font-mono text-xs font-semibold tabular-nums text-slate-900">
+                {m.value.toFixed(m.precision ?? 1)}{' '}
+                <span className="text-[9.5px] font-normal text-slate-500">
+                  {m.unit === '—' ? '' : m.unit}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Zero-lag cursor-following component name tooltip */}
       <div
         ref={tooltipRef}
@@ -516,6 +839,11 @@ export function EnergyViewport({
         <div
           ref={tipFlowRef}
           className="mt-1 border-t border-slate-100 pt-1 text-[10px] font-medium leading-snug text-blue-700"
+        />
+        <div
+          ref={tipStressRef}
+          className="mt-0.5 font-mono text-[9.5px] font-semibold leading-snug"
+          style={{ display: 'none' }}
         />
       </div>
     </div>

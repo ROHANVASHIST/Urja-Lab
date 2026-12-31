@@ -4,11 +4,15 @@
  */
 
 import {
+  Activity,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Compass,
   Eye,
+  Flame,
+  Gauge,
   PanelRightClose,
   PanelRightOpen,
   Pause,
@@ -19,16 +23,26 @@ import {
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BuilderView } from './components/BuilderView';
 import { CompareView } from './components/CompareView';
 import { ComponentCutoutModal } from './components/ComponentCutoutModal';
 import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
 import { LandingPage } from './components/LandingPage';
 import { LibraryView } from './components/LibraryView';
+import { OnboardingTour } from './components/OnboardingTour';
 import { UrjaLabLogo } from './components/UrjaLabLogo';
 import { ValidationView } from './components/ValidationView';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
 import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
 import { SYSTEM_FLOW_STAGES } from './physics/flowStages';
+import {
+  hasCompletedTour,
+  loadSavedRuns,
+  loadStoredBaseline,
+  markTourCompleted,
+  persistBaseline,
+  persistSavedRuns,
+} from './physics/storage';
 import {
   ActiveFault,
   SavedRunSnapshot,
@@ -37,10 +51,9 @@ import {
   TimeSeriesSample,
 } from './physics/types';
 import { EnergyViewport } from './scene/EnergyViewport';
+import { OverlayMode } from './scene/thermalMap';
 
-type ViewMode = 'landing' | 'lab' | 'library' | 'compare' | 'validation';
-
-const STORAGE_BASELINE_KEY = 'urjalab_baseline_v1';
+type ViewMode = 'landing' | 'lab' | 'builder' | 'library' | 'compare' | 'validation';
 
 function getDefaultParams(systemId: SystemId): Record<string, number> {
   const mod = SYSTEM_MODULES[systemId];
@@ -60,18 +73,6 @@ function decodeHashState(): { systemId: SystemId; params?: Record<string, number
     if (parsed.systemId && parsed.systemId in SYSTEM_MODULES) {
       return { systemId: parsed.systemId as SystemId, params: parsed.params };
     }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function loadStoredBaseline(): SavedRunSnapshot | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_BASELINE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SavedRunSnapshot;
-    if (parsed?.systemId && parsed.systemId in SYSTEM_MODULES) return parsed;
   } catch {
     return null;
   }
@@ -100,17 +101,23 @@ export default function App() {
   const [speed, setSpeed] = useState<1 | 5 | 20>(1);
   const [cutaway, setCutaway] = useState(false);
   const [showFlows, setShowFlows] = useState(true);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>('off');
+  const [showHudGauges, setShowHudGauges] = useState(false);
   const [resetCamToken, setResetCamToken] = useState(0);
 
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [cutoutPartId, setCutoutPartId] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<[number, number, number] | null>(null);
   const [baselineSnapshot, setBaselineSnapshot] = useState<SavedRunSnapshot | null>(() => loadStoredBaseline());
+  const [savedRuns, setSavedRuns] = useState<SavedRunSnapshot[]>(() => loadSavedRuns());
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
   const [hoveredFlowIdx, setHoveredFlowIdx] = useState<number | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
+  const tourAutoCheckedRef = useRef(false);
 
   const activeModule = SYSTEM_MODULES[systemId];
 
@@ -187,6 +194,16 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setSpeed(speed);
   }, [speed]);
+
+  useEffect(() => {
+    if (view === 'lab' && !tourAutoCheckedRef.current) {
+      tourAutoCheckedRef.current = true;
+      if (!hasCompletedTour()) {
+        setTourStep(0);
+        setTourOpen(true);
+      }
+    }
+  }, [view]);
 
   // Switch system cleanly
   const handleSelectSystem = useCallback((nextId: SystemId, presetId?: string) => {
@@ -280,11 +297,7 @@ export default function App() {
 
   const saveSnapshot = (snap: SavedRunSnapshot) => {
     setBaselineSnapshot(snap);
-    try {
-      localStorage.setItem(STORAGE_BASELINE_KEY, JSON.stringify(snap));
-    } catch {
-      // ignore storage quota errors
-    }
+    persistBaseline(snap);
   };
 
   const handlePinCurrent = () => {
@@ -300,31 +313,51 @@ export default function App() {
     saveSnapshot(snap);
   };
 
-  const handleApplyPresetAsBaseline = (presetId: string) => {
-    const preset = activeModule.presets.find((p) => p.id === presetId);
-    if (!preset) return;
-    const baseParams = { ...getDefaultParams(systemId), ...preset.params };
-    const st = activeModule.createInitialState(baseParams);
-    const res = activeModule.step(st, baseParams, 0.05, []);
-    saveSnapshot({
-      id: `preset-${preset.id}`,
-      label: preset.label,
+  const handleClearBaseline = () => {
+    setBaselineSnapshot(null);
+    persistBaseline(null);
+  };
+
+  const handleSaveRun = (label: string) => {
+    const entry: SavedRunSnapshot = {
+      id: `run-${Date.now()}`,
+      label,
       systemId,
       modelVersion: activeModule.version,
-      createdAt: 'Preset',
-      params: baseParams,
-      output: res.output,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      params: { ...params },
+      output: snapshot.output,
+    };
+    setSavedRuns((prev) => {
+      const next = [entry, ...prev].slice(0, 40);
+      persistSavedRuns(next);
+      return next;
     });
   };
 
-  const handleClearBaseline = () => {
-    setBaselineSnapshot(null);
-    try {
-      localStorage.removeItem(STORAGE_BASELINE_KEY);
-    } catch {
-      // ignore
-    }
+  const handleLoadRun = (run: SavedRunSnapshot) => {
+    handleSelectSystemAndParams(run.systemId, {
+      ...getDefaultParams(run.systemId),
+      ...run.params,
+    });
   };
+
+  const handlePinSavedRun = (run: SavedRunSnapshot) => {
+    saveSnapshot(run);
+  };
+
+  const handleDeleteSavedRun = (id: string) => {
+    setSavedRuns((prev) => {
+      const next = prev.filter((r) => r.id !== id);
+      persistSavedRuns(next);
+      return next;
+    });
+  };
+
+  const handleFinishTour = useCallback(() => {
+    setTourOpen(false);
+    markTourCompleted();
+  }, []);
 
   const handleShareLink = async () => {
     const payload = encodeURIComponent(btoa(JSON.stringify({ systemId, params })));
@@ -375,6 +408,7 @@ export default function App() {
   const navItems: { id: ViewMode; label: string }[] = [
     { id: 'library', label: 'Library' },
     { id: 'lab', label: 'Lab' },
+    { id: 'builder', label: 'Builder' },
     { id: 'compare', label: 'Compare' },
     { id: 'validation', label: 'Validation' },
   ];
@@ -459,6 +493,14 @@ export default function App() {
           <LibraryView activeSystemId={systemId} onOpenSystem={handleSelectSystem} />
         )}
 
+        {view === 'builder' && (
+          <BuilderView
+            onOpenSystemInLab={(id, nextParams) =>
+              handleSelectSystemAndParams(id, nextParams ?? getDefaultParams(id))
+            }
+          />
+        )}
+
         {view === 'compare' && (
           <CompareView
             activeSystemId={systemId}
@@ -486,6 +528,12 @@ export default function App() {
                 cutaway={cutaway}
                 showFlows={showFlows}
                 playing={playing}
+                overlayMode={overlayMode}
+                activeFaults={activeFaults}
+                warnings={currentOutput.warnings}
+                operatingTone={currentOutput.operatingTone}
+                showHudGauges={showHudGauges}
+                headlineMetrics={currentOutput.headline}
                 resetToken={resetCamToken}
                 focusTarget={focusTarget}
                 onSelectPart={handleSelectPart}
@@ -591,7 +639,7 @@ export default function App() {
                 </div>
 
                 {/* Top-right viewport view toggles */}
-                <div className="pointer-events-auto flex items-center gap-1.5">
+                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => setCutaway((c) => !c)}
@@ -617,6 +665,61 @@ export default function App() {
                   >
                     {systemId === 'wind' ? <Wind className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     Flows
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOverlayMode((m) => (m === 'thermal' ? 'off' : 'thermal'))}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      overlayMode === 'thermal'
+                        ? 'border-orange-600 bg-orange-600 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Toggle live thermal temperature field overlay"
+                  >
+                    <Flame className="h-3.5 w-3.5" />
+                    Thermal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOverlayMode((m) => (m === 'stress' ? 'off' : 'stress'))}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      overlayMode === 'stress'
+                        ? 'border-rose-700 bg-rose-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Toggle live mechanical stress color overlay"
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    Stress
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHudGauges((g) => !g)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      showHudGauges
+                        ? 'border-teal-700 bg-teal-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Pin live numeric gauges onto the 3D canvas"
+                  >
+                    <Gauge className="h-3.5 w-3.5" />
+                    Gauges
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTourStep(0);
+                      setTourOpen((o) => !o);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      tourOpen
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Launch interactive Lab tour"
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    Tour
                   </button>
                   <button
                     type="button"
@@ -842,6 +945,11 @@ export default function App() {
                 baselineSnapshot={baselineSnapshot}
                 onSaveBaseline={handlePinCurrent}
                 onClearBaseline={handleClearBaseline}
+                savedRuns={savedRuns}
+                onSaveRun={handleSaveRun}
+                onLoadRun={handleLoadRun}
+                onPinSavedRun={handlePinSavedRun}
+                onDeleteSavedRun={handleDeleteSavedRun}
                 onShareLink={handleShareLink}
                 shareFeedback={shareFeedback}
                 solverMode={snapshot.mode}
@@ -859,6 +967,7 @@ export default function App() {
                   part={part}
                   params={params}
                   output={currentOutput}
+                  activeFaults={activeFaults}
                   onParamChange={handleParamChange}
                   onSelectPart={(pid) => {
                     setSelectedPartId(pid);
@@ -868,6 +977,15 @@ export default function App() {
                 />
               );
             })()}
+
+            {/* Interactive Lab Onboarding Tour */}
+            {tourOpen && (
+              <OnboardingTour
+                stepIndex={tourStep}
+                onStepChange={setTourStep}
+                onFinish={handleFinishTour}
+              />
+            )}
           </div>
         )}
       </main>

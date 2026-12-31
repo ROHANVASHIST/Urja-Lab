@@ -1,4 +1,5 @@
-import { AlertTriangle, RotateCcw, Save, Share2, Zap } from 'lucide-react';
+import { AlertTriangle, FolderOpen, RotateCcw, Save, Share2, Trash2, Zap } from 'lucide-react';
+import { useState } from 'react';
 import {
   ActiveFault,
   SavedRunSnapshot,
@@ -33,6 +34,11 @@ interface InspectorPanelProps {
   baselineSnapshot: SavedRunSnapshot | null;
   onSaveBaseline: () => void;
   onClearBaseline: () => void;
+  savedRuns?: SavedRunSnapshot[];
+  onSaveRun?: (label: string) => void;
+  onLoadRun?: (run: SavedRunSnapshot) => void;
+  onPinSavedRun?: (run: SavedRunSnapshot) => void;
+  onDeleteSavedRun?: (id: string) => void;
   onShareLink: () => void;
   shareFeedback: string | null;
   solverMode?: 'worker' | 'fallback';
@@ -59,11 +65,17 @@ export function InspectorPanel({
   baselineSnapshot,
   onSaveBaseline,
   onClearBaseline,
+  savedRuns = [],
+  onSaveRun,
+  onLoadRun,
+  onPinSavedRun,
+  onDeleteSavedRun,
   onShareLink,
   shareFeedback,
   solverMode,
   solverStepMs,
 }: InspectorPanelProps) {
+  const [runName, setRunName] = useState('');
   // Group parameters cleanly
   const groups = Array.from(new Set(module.parameters.map((p) => p.group)));
 
@@ -422,6 +434,113 @@ export function InspectorPanel({
                 </div>
               )}
             </div>
+
+            {/* Saved Runs Notebook */}
+            {onSaveRun && (
+              <div className="border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-slate-800">Saved Runs Notebook</h4>
+                  <span className="font-mono text-[10.5px] text-slate-400">{savedRuns.length} saved</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Store multiple parameter experiments locally in your browser to reload or pin as Run A anytime.
+                </p>
+                <form
+                  className="mt-3 flex items-center gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = runName.trim();
+                    onSaveRun(trimmed || `${module.shortName} · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+                    setRunName('');
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={runName}
+                    onChange={(e) => setRunName(e.target.value)}
+                    placeholder={`Run label (e.g. High-wind test)`}
+                    className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save Run
+                  </button>
+                </form>
+
+                {savedRuns.length === 0 ? (
+                  <div className="mt-3 rounded-md border border-dashed border-slate-200 bg-slate-50/70 px-3 py-3 text-center text-[11px] text-slate-500">
+                    No saved runs yet. Save the current state to start your lab notebook.
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {savedRuns.map((run) => {
+                      const headline = run.output?.headline?.[0];
+                      return (
+                        <div
+                          key={run.id}
+                          className="rounded-md border border-slate-200 bg-slate-50/60 px-3 py-2 text-[11px]"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-slate-900">{run.label}</div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-500">
+                                <span className="font-mono">{run.systemId}</span>
+                                <span>·</span>
+                                <span>{run.createdAt}</span>
+                                {headline && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-mono text-slate-700">
+                                      {headline.value.toFixed(headline.precision ?? 1)} {headline.unit}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {onDeleteSavedRun && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteSavedRun(run.id)}
+                                className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer shrink-0"
+                                title="Delete saved run"
+                                aria-label={`Delete ${run.label}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="mt-2 flex items-center gap-1.5">
+                            {onLoadRun && (
+                              <button
+                                type="button"
+                                onClick={() => onLoadRun(run)}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-800 hover:border-blue-500 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+                              >
+                                <FolderOpen className="h-3 w-3" />
+                                Load
+                              </button>
+                            )}
+                            {onPinSavedRun && (
+                              <button
+                                type="button"
+                                onClick={() => onPinSavedRun(run)}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-800 hover:border-blue-500 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+                              >
+                                <Save className="h-3 w-3" />
+                                Pin A
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

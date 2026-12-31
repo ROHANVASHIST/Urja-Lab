@@ -15,6 +15,10 @@ Urja Lab is a browser-based interactive engineering simulator where students, ed
 - **Grouped Quick Switcher & Searchable Library**: Jump between all 30 systems directly from the top-left grouped family selector (with prev/next buttons) or search by model, tool, or family in the **Library** view.
 - **Scenario Comparison & Fault Injection**: Pin any run as `Run A`, overlay characteristic curves and side-by-side Sankey energy balances against live `Run B`, and inject disturbances across every system.
 - **Live Graphs & Sankey Flow**: Proportional SVG energy-flow Sankey diagrams, characteristic physics curves, and multi-channel time-series plots.
+- **Interactive Typed-Port System Builder (`src/components/BuilderView.tsx`)**: Connect any of the 30 systems across `electrical`, `fluid`, `heat`, `shaft`, `fuel`, and `control` ports with real coupled flow evaluation, starter blueprints, mismatch warnings, and saved builds in `localStorage`.
+- **Advanced 3D Cutaways & Visuals**: Live **Thermal** stress color overlay, pinned **On-Canvas Gauges**, **X/Y/Z cross-section slicing**, **Exploded Assembly slider**, and clickable numbered **3D Callout Pins** inside every zoomed component cutout (80/80 parts across all 30 systems).
+- **Fuel & Phase Flow Tracing (`src/physics/flowStages.ts`)**: Stage-by-stage breakdown of entering fuel, physical/chemical change, exiting stream, and transition to the next phase—available on hover, in the bottom flow strip, and in the `Flow` inspector tab.
+- **Saved Runs Notebook & Interactive Tour**: Save multiple named experiments to browser `localStorage`, reload or pin any run for side-by-side comparison, and step through the built-in Lab onboarding tour anytime via **Tour**.
 - **Share & Export**: URL-hash state sharing (`#s=...`), local baseline persistence, and timestamped CSV exports tagged with model version, solver mode, and parameters.
 
 ---
@@ -72,10 +76,17 @@ src/
 │   ├── SankeyDiagram.tsx         # Proportional energy flow SVG + residual
 │   ├── PhysicsCharts.tsx         # Characteristic curve & live multi-channel time-series SVGs
 │   ├── LibraryView.tsx           # Searchable 30-system card grid + full PRD catalogue table
+│   ├── BuilderView.tsx           # Typed-port multi-system network builder & blueprints
+│   ├── ComponentCutoutModal.tsx  # Fullscreen cutaway modal with slicing, explode slider & callout pins
+│   ├── OnboardingTour.tsx        # Interactive 6-step Lab tour
+│   ├── ProcessFlowPanel.tsx      # Stage-by-stage fuel, phase change & transition breakdown
 │   ├── CompareView.tsx           # Run A vs Run B delta table, overlaid curves, dual Sankey
 │   └── ValidationView.tsx        # Level 1–4 validation matrix & citations
 ├── physics/
 │   ├── types.ts                  # Module contracts, SystemId (30), PortDef, ValidationInfo
+│   ├── storage.ts                # localStorage persistence for runs, baselines, builder topologies & tour
+│   ├── builderEngine.ts          # Typed-port compatibility, network evaluator & starter blueprints
+│   ├── flowStages.ts             # Fuel/working-fluid phase changes for all 30 systems
 │   ├── physicsWorker.ts          # Dedicated Web Worker solver & time-series ring buffer
 │   ├── engineClient.ts           # Typed UI-to-Worker client with graceful fallback
 │   ├── predictions.ts            # "Predict, then run" learning challenges for all 30 systems
@@ -88,11 +99,12 @@ src/
 │   └── networksMore.ts           # Transmission grid, building/EV, district heating, energy planning
 └── scene/
     ├── textures.ts               # Procedural PBR CanvasTextures (sRGB + anisotropy)
+    ├── thermalMap.ts             # Live temperature & load stress color mapping helpers
     ├── helpers.ts                # Shared SceneHandle, tagPart, highlight & curve flow dot helpers
     ├── builders.ts               # Core 9 composite 3D models (deepened cutaways/flows) + router
     ├── buildersMoreA.ts          # 11 new 3D models (renewables, thermal, nuclear, fusion)
     ├── buildersMoreB.ts          # 10 new 3D models (storage, synfuels, networks, planning)
-    └── EnergyViewport.tsx        # Stable Three.js renderer, RoomEnvironment, OrbitControls, raycasting
+    └── EnergyViewport.tsx        # Stable Three.js renderer, RoomEnvironment, OrbitControls, gauges & thermal overlay
 ```
 
 ---
