@@ -22,9 +22,9 @@ import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
 import { LibraryView } from './components/LibraryView';
 import { ValidationView } from './components/ValidationView';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
+import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
 import {
   ActiveFault,
-  DynamicState,
   SavedRunSnapshot,
   SimulationOutput,
   SystemId,
@@ -34,7 +34,7 @@ import { EnergyViewport } from './scene/EnergyViewport';
 
 type ViewMode = 'lab' | 'library' | 'compare' | 'validation';
 
-const STORAGE_BASELINE_KEY = 'enerlab_baseline_v1';
+const STORAGE_BASELINE_KEY = 'urjalab_baseline_v1';
 
 function getDefaultParams(systemId: SystemId): Record<string, number> {
   const mod = SYSTEM_MODULES[systemId];
@@ -75,13 +75,17 @@ function loadStoredBaseline(): SavedRunSnapshot | null {
 export default function App() {
   const initialHash = useMemo(() => decodeHashState(), []);
   const initialSystemId: SystemId = initialHash?.systemId ?? 'wind';
+  const initialParams = useMemo(
+    () => ({
+      ...getDefaultParams(initialSystemId),
+      ...(initialHash?.params ?? {}),
+    }),
+    [initialHash, initialSystemId],
+  );
 
   const [view, setView] = useState<ViewMode>('lab');
   const [systemId, setSystemId] = useState<SystemId>(initialSystemId);
-  const [params, setParams] = useState<Record<string, number>>(() => ({
-    ...getDefaultParams(initialSystemId),
-    ...(initialHash?.params ?? {}),
-  }));
+  const [params, setParams] = useState<Record<string, number>>(initialParams);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('controls');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [dockOpen, setDockOpen] = useState(true);
@@ -94,36 +98,61 @@ export default function App() {
 
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<[number, number, number] | null>(null);
-  const [activeFaults, setActiveFaults] = useState<ActiveFault[]>([]);
   const [baselineSnapshot, setBaselineSnapshot] = useState<SavedRunSnapshot | null>(() => loadStoredBaseline());
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [workerError, setWorkerError] = useState<string | null>(null);
 
   const activeModule = SYSTEM_MODULES[systemId];
 
-  // Physics engine state refs for crisp simulation stepping without re-creating intervals unnecessarily
-  const stateRef = useRef<DynamicState>(activeModule.createInitialState(params));
-  const paramsRef = useRef(params);
-  const faultsRef = useRef<ActiveFault[]>(activeFaults);
-  paramsRef.current = params;
-  faultsRef.current = activeFaults;
+  // Initial synchronous snapshot before first worker message arrives (zero blank frame)
+  const initialSnapshot = useMemo<PhysicsSnapshot>(() => {
+    const mod = SYSTEM_MODULES[initialSystemId];
+    const st = mod.createInitialState(initialParams);
+    const res = mod.step(st, initialParams, 0.05, []);
+    return {
+      systemId: initialSystemId,
+      simTime: res.nextState.t,
+      output: res.output,
+      activeFaults: [],
+      samples: [{ t: Number(res.nextState.t.toFixed(2)), values: res.output.channels }],
+      solverStepMs: 0,
+      mode: 'worker',
+    };
+  }, [initialParams, initialSystemId]);
 
-  const [simTick, setSimTick] = useState<{ output: SimulationOutput; simTime: number }>(() => {
-    const res = activeModule.step(activeModule.createInitialState(params), params, 0.05, []);
-    return { output: res.output, simTime: res.nextState.t };
-  });
-  const [samples, setSamples] = useState<TimeSeriesSample[]>([]);
-  const lastSampleTimeRef = useRef(-1);
+  const [snapshot, setSnapshot] = useState<PhysicsSnapshot>(initialSnapshot);
+  const engineRef = useRef<PhysicsEngineClient | null>(null);
 
-  // Instantaneous physics evaluation whenever params change (L1 <100ms requirement!)
-  const recomputeInstant = useCallback(
-    (nextParams: Record<string, number>, modId = systemId, faults = faultsRef.current) => {
-      const mod = SYSTEM_MODULES[modId];
-      const res = mod.step(stateRef.current, nextParams, 0.016, faults);
-      stateRef.current = res.nextState;
-      setSimTick({ output: res.output, simTime: res.nextState.t });
-    },
-    [systemId],
-  );
+  // Spawn dedicated Web Worker physics engine once
+  useEffect(() => {
+    const client = new PhysicsEngineClient(initialSystemId, initialParams);
+    engineRef.current = client;
+
+    const unsubSnap = client.onSnapshot((nextSnap) => {
+      setSnapshot(nextSnap);
+      setWorkerError(null);
+    });
+    const unsubErr = client.onError((msg) => {
+      setWorkerError(msg);
+    });
+
+    return () => {
+      unsubSnap();
+      unsubErr();
+      client.dispose();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Forward play/pause and speed multiplier to the Web Worker
+  useEffect(() => {
+    engineRef.current?.setPlaying(playing);
+  }, [playing]);
+
+  useEffect(() => {
+    engineRef.current?.setSpeed(speed);
+  }, [speed]);
 
   // Switch system cleanly
   const handleSelectSystem = useCallback((nextId: SystemId, presetId?: string) => {
@@ -135,44 +164,11 @@ export default function App() {
     }
     setSystemId(nextId);
     setParams(nextParams);
-    setActiveFaults([]);
     setSelectedPartId(null);
     setFocusTarget(null);
-    stateRef.current = mod.createInitialState(nextParams);
-    lastSampleTimeRef.current = -1;
-    const res = mod.step(stateRef.current, nextParams, 0.05, []);
-    stateRef.current = res.nextState;
-    setSimTick({ output: res.output, simTime: res.nextState.t });
-    setSamples([{ t: 0, values: res.output.channels }]);
+    engineRef.current?.setSystem(nextId, nextParams);
     setView('lab');
   }, []);
-
-  // Periodic simulation tick (10 Hz UI telemetry, 3D smoothly interpolates at 60fps!)
-  useEffect(() => {
-    const intervalMs = 100;
-    const timer = window.setInterval(() => {
-      if (!playing) return;
-      const mod = SYSTEM_MODULES[systemId];
-      const dt = (intervalMs / 1000) * speed;
-      const activeNow = faultsRef.current.filter((f) => stateRef.current.t <= f.endsAt);
-      if (activeNow.length !== faultsRef.current.length) {
-        setActiveFaults(activeNow);
-      }
-      const res = mod.step(stateRef.current, paramsRef.current, dt, activeNow);
-      stateRef.current = res.nextState;
-      setSimTick({ output: res.output, simTime: res.nextState.t });
-
-      if (res.nextState.t - lastSampleTimeRef.current >= Math.max(0.25, speed * 0.15)) {
-        lastSampleTimeRef.current = res.nextState.t;
-        setSamples((prev) => {
-          const next = [...prev, { t: Number(res.nextState.t.toFixed(2)), values: res.output.channels }];
-          return next.length > 90 ? next.slice(next.length - 90) : next;
-        });
-      }
-    }, intervalMs);
-
-    return () => window.clearInterval(timer);
-  }, [playing, speed, systemId]);
 
   // Keyboard shortcuts (Space = Play/Pause, H = Hide/Show Dock, C = Cutaway)
   useEffect(() => {
@@ -195,7 +191,7 @@ export default function App() {
   const handleParamChange = (id: string, value: number) => {
     const next = { ...params, [id]: value };
     setParams(next);
-    recomputeInstant(next);
+    engineRef.current?.updateParams(next);
   };
 
   const handlePresetSelect = (presetId: string) => {
@@ -203,28 +199,17 @@ export default function App() {
     if (!preset) return;
     const next = { ...params, ...preset.params };
     setParams(next);
-    stateRef.current = activeModule.createInitialState(next);
-    recomputeInstant(next);
+    engineRef.current?.resetSim(next);
   };
 
   const handleResetParams = () => {
     const next = getDefaultParams(systemId);
     setParams(next);
-    setActiveFaults([]);
-    stateRef.current = activeModule.createInitialState(next);
-    lastSampleTimeRef.current = -1;
-    setSamples([]);
-    recomputeInstant(next, systemId, []);
+    engineRef.current?.resetSim(next);
   };
 
   const handleResetSim = () => {
-    setActiveFaults([]);
-    stateRef.current = activeModule.createInitialState(params);
-    lastSampleTimeRef.current = -1;
-    const res = activeModule.step(stateRef.current, params, 0.05, []);
-    stateRef.current = res.nextState;
-    setSimTick({ output: res.output, simTime: res.nextState.t });
-    setSamples([{ t: 0, values: res.output.channels }]);
+    engineRef.current?.resetSim(params);
   };
 
   const handleSelectPart = useCallback(
@@ -243,14 +228,8 @@ export default function App() {
   const handleInjectFault = (faultId: string) => {
     const def = activeModule.faults.find((f) => f.id === faultId);
     if (!def) return;
-    const nowT = stateRef.current.t;
-    setActiveFaults((prev) => {
-      const rest = prev.filter((f) => f.id !== faultId);
-      const next = [...rest, { id: faultId, startedAt: nowT, endsAt: nowT + def.durationSec * (speed === 1 ? 1 : 0.8 + speed * 0.2) }];
-      faultsRef.current = next;
-      return next;
-    });
     setPlaying(true);
+    engineRef.current?.injectFault(faultId, def.durationSec);
   };
 
   const saveSnapshot = (snap: SavedRunSnapshot) => {
@@ -270,7 +249,7 @@ export default function App() {
       modelVersion: activeModule.version,
       createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       params: { ...params },
-      output: simTick.output,
+      output: snapshot.output,
     };
     saveSnapshot(snap);
   };
@@ -324,20 +303,25 @@ export default function App() {
       }),
     ];
     const metaLines = [
-      `# EnerLab Export`,
+      `# Urja Lab Export`,
       `# System: ${activeModule.name} (${activeModule.id})`,
       `# Model Version: ${activeModule.version}`,
       `# Validation: ${activeModule.validation.statusLabel}`,
+      `# Solver: ${snapshot.mode === 'worker' ? 'Web Worker' : 'Local Fallback'}`,
       `# Parameters: ${JSON.stringify(params)}`,
     ];
-    const rows = (samples.length > 0 ? samples : [{ t: simTick.simTime, values: simTick.output.channels }]).map(
-      (s) => [s.t.toFixed(2), ...channelKeys.map((k) => String(s.values[k] ?? ''))].join(','),
+    const samplesToExport: TimeSeriesSample[] =
+      snapshot.samples.length > 0
+        ? snapshot.samples
+        : [{ t: snapshot.simTime, values: snapshot.output.channels }];
+    const rows = samplesToExport.map((s) =>
+      [s.t.toFixed(2), ...channelKeys.map((k) => String(s.values[k] ?? ''))].join(','),
     );
     const csv = [...metaLines, header.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `enerlab-${systemId}-v${activeModule.version}.csv`;
+    link.download = `urja-lab-${systemId}-v${activeModule.version}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   };
@@ -349,6 +333,8 @@ export default function App() {
     { id: 'validation', label: 'Validation' },
   ];
 
+  const currentOutput: SimulationOutput = snapshot.output;
+  const activeFaults: ActiveFault[] = snapshot.activeFaults;
   const primaryFault = activeModule.faults[0];
   const primaryFaultActive = primaryFault && activeFaults.some((f) => f.id === primaryFault.id);
 
@@ -362,7 +348,7 @@ export default function App() {
           onClick={() => setView('lab')}
           className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          EnerLab
+          Urja Lab
         </button>
 
         {/* Zone 2: 4 clean single-line text nav links */}
@@ -397,6 +383,12 @@ export default function App() {
         </div>
       </header>
 
+      {workerError && (
+        <div className="shrink-0 border-b border-red-200 bg-red-50 px-5 py-1.5 text-xs text-red-800">
+          Physics solver notice: {workerError}
+        </div>
+      )}
+
       {/* Main Workspace Area */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
         {view === 'library' && (
@@ -407,7 +399,7 @@ export default function App() {
           <CompareView
             module={activeModule}
             currentParams={params}
-            currentOutput={simTick.output}
+            currentOutput={currentOutput}
             baseline={baselineSnapshot}
             onPinCurrent={handlePinCurrent}
             onClearBaseline={handleClearBaseline}
@@ -428,7 +420,7 @@ export default function App() {
             <div className="relative min-h-[340px] flex-1 overflow-hidden bg-[#eaeff4]">
               <EnergyViewport
                 systemId={systemId}
-                signals={simTick.output.signals}
+                signals={currentOutput.signals}
                 selectedPartId={selectedPartId}
                 cutaway={cutaway}
                 showFlows={showFlows}
@@ -438,13 +430,13 @@ export default function App() {
                 onSelectPart={handleSelectPart}
               />
 
-              {/* Top-left unboxed system readout + quick switcher (solid translucent, zero backdrop-blur) */}
+              {/* Top-left unboxed system readout + quick switcher */}
               <div className="pointer-events-none absolute top-4 left-4 right-4 z-10 flex flex-wrap items-start justify-between gap-3">
                 <div className="pointer-events-auto max-w-md rounded-md border border-slate-200/90 bg-white/92 px-3.5 py-2.5 shadow-sm">
                   <div className="text-[11px] text-slate-500">
                     <span>{activeModule.family}</span>
                     <span aria-hidden="true"> · </span>
-                    <span className="font-medium text-slate-700">{simTick.output.operatingState}</span>
+                    <span className="font-medium text-slate-700">{currentOutput.operatingState}</span>
                   </div>
                   <h1 className="text-base font-semibold leading-snug text-slate-900">
                     {activeModule.name}
@@ -518,7 +510,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Unified Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
+              {/* Unified Collapsible Bottom Control Dock */}
               <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center">
                 <button
                   type="button"
@@ -564,7 +556,7 @@ export default function App() {
                       title="Reset simulation clock and dynamic states"
                     >
                       <RotateCcw className="h-3 w-3" />
-                      <span className="font-mono text-[11px] tabular-nums">{simTick.simTime.toFixed(0)}s</span>
+                      <span className="font-mono text-[11px] tabular-nums">{snapshot.simTime.toFixed(0)}s</span>
                     </button>
 
                     {primaryFault && (
@@ -604,22 +596,21 @@ export default function App() {
                 onParamChange={handleParamChange}
                 onPresetSelect={handlePresetSelect}
                 onResetParams={handleResetParams}
-                output={simTick.output}
-                samples={samples}
-                simTime={simTick.simTime}
+                output={currentOutput}
+                samples={snapshot.samples}
+                simTime={snapshot.simTime}
                 selectedPartId={selectedPartId}
                 onSelectPart={handleSelectPart}
                 activeFaults={activeFaults}
                 onInjectFault={handleInjectFault}
-                onClearFaults={() => {
-                  setActiveFaults([]);
-                  faultsRef.current = [];
-                }}
+                onClearFaults={() => engineRef.current?.clearFaults()}
                 baselineSnapshot={baselineSnapshot}
                 onSaveBaseline={handlePinCurrent}
                 onClearBaseline={handleClearBaseline}
                 onShareLink={handleShareLink}
                 shareFeedback={shareFeedback}
+                solverMode={snapshot.mode}
+                solverStepMs={snapshot.solverStepMs}
               />
             )}
           </div>

@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Layers, RotateCcw, Save, Share2, Zap } from 'lucide-react';
+import { AlertTriangle, RotateCcw, Save, Share2, Zap } from 'lucide-react';
 import {
   ActiveFault,
   SavedRunSnapshot,
@@ -6,6 +6,7 @@ import {
   SystemModule,
   TimeSeriesSample,
 } from '../physics/types';
+import { ExplainPanel } from './ExplainPanel';
 import { CharacteristicCurveChart, TimeSeriesChart } from './PhysicsCharts';
 import { SankeyDiagram } from './SankeyDiagram';
 
@@ -32,6 +33,8 @@ interface InspectorPanelProps {
   onClearBaseline: () => void;
   onShareLink: () => void;
   shareFeedback: string | null;
+  solverMode?: 'worker' | 'fallback';
+  solverStepMs?: number;
 }
 
 export function InspectorPanel({
@@ -55,9 +58,9 @@ export function InspectorPanel({
   onClearBaseline,
   onShareLink,
   shareFeedback,
+  solverMode,
+  solverStepMs,
 }: InspectorPanelProps) {
-  const selectedPart = module.parts.find((p) => p.id === selectedPartId) ?? module.parts[0];
-
   // Group parameters cleanly
   const groups = Array.from(new Set(module.parameters.map((p) => p.group)));
 
@@ -304,92 +307,15 @@ export function InspectorPanel({
 
         {/* TAB 3: EXPLAIN */}
         {tab === 'explain' && (
-          <div className="space-y-4">
-            <div>
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                <Layers className="h-3.5 w-3.5 text-slate-500" /> Select Component
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {module.parts.map((part) => {
-                  const active = selectedPart.id === part.id;
-                  return (
-                    <button
-                      key={part.id}
-                      type="button"
-                      onClick={() => onSelectPart(part.id)}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'border-blue-700 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
-                      }`}
-                    >
-                      {part.name.split(' (')[0]}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Active Part Doc */}
-            <div className="border-t border-slate-200 pt-4">
-              <div className="text-[11px] font-medium text-blue-700">{selectedPart.role}</div>
-              <h3 className="mt-0.5 text-base font-semibold text-slate-900">{selectedPart.name}</h3>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{selectedPart.summary}</p>
-
-              {/* Equations */}
-              <div className="mt-4 space-y-2">
-                <h4 className="text-xs font-semibold text-slate-800">Governing Equations</h4>
-                {selectedPart.equations.map((eq, i) => (
-                  <div key={i} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
-                    <div className="text-[10.5px] font-medium text-slate-500">{eq.label}</div>
-                    <div className="mt-0.5 font-mono text-xs font-medium text-slate-900">{eq.formula}</div>
-                    {eq.note && <div className="mt-0.5 text-[10.5px] text-slate-500">{eq.note}</div>}
-                  </div>
-                ))}
-              </div>
-
-              {/* Assumptions */}
-              <div className="mt-4">
-                <h4 className="text-xs font-semibold text-slate-800">Assumptions</h4>
-                <ul className="mt-1.5 space-y-1 text-xs text-slate-600">
-                  {selectedPart.assumptions.map((a, i) => (
-                    <li key={i} className="flex gap-2">
-                      <span className="text-slate-400">·</span>
-                      <span>{a}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* Valid range */}
-              <div className="mt-4 border-t border-slate-100 pt-3">
-                <div className="text-[11px] font-semibold text-slate-700">Valid Range</div>
-                <p className="mt-0.5 text-xs text-slate-600">{selectedPart.validRange}</p>
-              </div>
-
-              {/* Part references */}
-              <div className="mt-4 border-t border-slate-100 pt-3">
-                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
-                  <BookOpen className="h-3 w-3 text-slate-500" /> Component Sources
-                </div>
-                <ul className="space-y-1 text-[11px] leading-snug text-slate-600">
-                  {selectedPart.references.map((r, i) => (
-                    <li key={i}>{r}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            {/* Validation summary */}
-            <div className="border-t border-slate-200 pt-3 text-xs text-slate-600">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                <CheckCircle2 className="h-3.5 w-3.5 text-teal-700" />
-                {module.validation.statusLabel}
-                <span className="font-normal text-slate-500">· Max err {module.validation.maxErrorPct}%</span>
-              </div>
-              <p className="mt-1 text-[11px] leading-relaxed">{module.validation.conservationNote}</p>
-            </div>
-          </div>
+          <ExplainPanel
+            module={module}
+            params={params}
+            output={output}
+            selectedPartId={selectedPartId}
+            onSelectPart={onSelectPart}
+            solverMode={solverMode}
+            solverStepMs={solverStepMs}
+          />
         )}
 
         {/* TAB 4: FAULTS & COMPARE */}

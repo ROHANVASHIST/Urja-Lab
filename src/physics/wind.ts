@@ -424,8 +424,9 @@ export const windModule: SystemModule = {
         { label: 'Betz ceiling', formula: 'C_p,max = 16/27 ≈ 0.5926' },
       ],
       assumptions: ['Uniform steady inflow across rotor disk', 'No dynamic stall or tower shadow impulse', 'Rigid blade geometry'],
-      validRange: 'Cut-in 3 m/s to cut-out 25 m/s; tip speed ≤ 80 m/s',
+      validRange: 'Cut-in 3 m/s to cut-out 25 m/s; tip speed ≤ 88 m/s',
       references: ['Betz (1920), Wind-Energie', 'Jonkman et al. (2009), NREL/TP-500-38060'],
+      relatedParamIds: ['windSpeed', 'rotorRadius', 'airTempC'],
       focusTarget: [0, 8.2, 1.5],
     },
     {
@@ -434,12 +435,13 @@ export const windModule: SystemModule = {
       role: 'Torque transfer & pitch actuation',
       summary: 'Cast ductile-iron hub houses hydraulic/electric pitch actuators that rotate each blade along its spanwise axis to shed power above rated wind speed.',
       equations: [
-        { label: 'Aerodynamic torque', formula: 'T = P_aero / ω' },
+        { label: 'Rotor inertia ODE', formula: 'J · dω/dt = T_aero − T_gen' },
         { label: 'Axial thrust', formula: 'F_t = ½ · ρ · A · v² · C_t' },
       ],
       assumptions: ['Collective uniform pitch angle across all three blades', 'Instantaneous yaw alignment in baseline'],
       validRange: 'Pitch angle β ∈ [0°, 90°]',
       references: ['Burton et al. (2011), Wind Energy Handbook'],
+      relatedParamIds: ['autoPitch', 'pitchDeg', 'yawErrorDeg'],
       focusTarget: [0, 8.2, 1.1],
     },
     {
@@ -454,6 +456,7 @@ export const windModule: SystemModule = {
       assumptions: ['Constant lumped mechanical efficiency across load range'],
       validRange: 'η_dt ∈ [90%, 98.5%]',
       references: ['IEA Wind Task 37 Reference 15 MW (Gaertner et al., 2020)'],
+      relatedParamIds: ['drivetrainEff', 'yawErrorDeg'],
       focusTarget: [0, 8.2, -0.8],
     },
     {
@@ -468,6 +471,7 @@ export const windModule: SystemModule = {
       assumptions: ['Power factor = 1.0 (active power focus)', 'Sea-level standard atmospheric pressure'],
       validRange: 'Rated output up to 16 MW',
       references: ['Slootweg et al. (2003), IEEE Trans. Power Systems'],
+      relatedParamIds: ['ratedPowerMW', 'genEff'],
       focusTarget: [0, 8.2, -1.6],
     },
     {
@@ -481,6 +485,7 @@ export const windModule: SystemModule = {
       assumptions: ['Rigid tower; no aeroelastic fore-aft sway computed in L1/L2'],
       validRange: 'Hub height scaled proportionally to rotor radius',
       references: ['IEC 61400-1 Wind Turbine Design Requirements'],
+      relatedParamIds: ['rotorRadius', 'windSpeed'],
       focusTarget: [0, 4.0, 0],
     },
     {
@@ -494,6 +499,7 @@ export const windModule: SystemModule = {
       assumptions: ['No grid feeder resistive losses included at turbine terminal'],
       validRange: 'Grid nominal 50/60 Hz',
       references: ['Jonkman et al. (2009), NREL 5 MW'],
+      relatedParamIds: ['ratedPowerMW', 'genEff'],
       focusTarget: [0, 0.8, 0],
     },
   ],
@@ -593,10 +599,26 @@ export const windModule: SystemModule = {
       gridTripped,
     );
 
+    // L2 differential equation: rotor inertia J · dω/dt = T_aero − T_gen
+    // Rotor inertia scales roughly with R^5 (~38.8e6 kg·m² for NREL 5 MW at R = 63 m)
+    const omegaPrev = (state.vars.smoothRpm * 2 * Math.PI) / 60;
+    const omegaTarget = (res.rpm * 2 * Math.PI) / 60;
+    const jRotor = 38.8e6 * Math.pow(params.rotorRadius / 63, 4.5);
+    const tAeroNm = res.torqueMNm * 1e6;
+    const tGenNm = gridTripped
+      ? Math.max(0, omegaPrev * jRotor * 0.45) // aerodynamic feather braking torque
+      : Math.max(0, tAeroNm + (omegaPrev - omegaTarget) * jRotor * 0.9);
+    const subSteps = 4;
+    const h = dt / subSteps;
+    let omega = omegaPrev;
+    for (let s = 0; s < subSteps; s++) {
+      const dOmega = (tAeroNm - tGenNm) / Math.max(1e5, jRotor);
+      omega = Math.max(0.02, Math.min(omegaTarget * 1.4 + 0.5, omega + dOmega * h));
+    }
+    const smoothRpm = (omega * 60) / (2 * Math.PI);
     const alpha = Math.min(1, dt * 2.5);
-    const smoothRpm = state.vars.smoothRpm + (res.rpm - state.vars.smoothRpm) * alpha;
     const smoothPitch = state.vars.smoothPitch + (res.pitchDeg - state.vars.smoothPitch) * alpha;
-    const rotorAngle = (state.vars.rotorAngle + ((smoothRpm * 2 * Math.PI) / 60) * dt) % (Math.PI * 2);
+    const rotorAngle = (state.vars.rotorAngle + omega * dt) % (Math.PI * 2);
 
     const warnings: WarningItem[] = [];
     if (gustActive) {

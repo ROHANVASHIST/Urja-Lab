@@ -55,6 +55,16 @@ export interface EquationEntry {
   note?: string;
 }
 
+export type PortType = 'electrical' | 'fluid' | 'heat' | 'shaft' | 'fuel' | 'control';
+
+export interface PortDef {
+  id: string;
+  label: string;
+  type: PortType;
+  direction: 'in' | 'out' | 'bidirectional';
+  unit: string;
+}
+
 export interface PartDoc {
   id: string;
   name: string;
@@ -64,6 +74,8 @@ export interface PartDoc {
   assumptions: string[];
   validRange: string;
   references: string[];
+  /** Parameter IDs linked to this component for live limits inspection in Explain panel */
+  relatedParamIds?: string[];
   /** Default camera focus target in 3D space (optional) */
   focusTarget?: [number, number, number];
 }
