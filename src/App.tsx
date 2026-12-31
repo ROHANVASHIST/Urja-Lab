@@ -20,11 +20,13 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CompareView } from './components/CompareView';
+import { ComponentCutoutModal } from './components/ComponentCutoutModal';
 import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
 import { LibraryView } from './components/LibraryView';
 import { ValidationView } from './components/ValidationView';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
 import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
+import { SYSTEM_FLOW_STAGES } from './physics/flowStages';
 import {
   ActiveFault,
   SavedRunSnapshot,
@@ -99,6 +101,7 @@ export default function App() {
   const [resetCamToken, setResetCamToken] = useState(0);
 
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+  const [cutoutPartId, setCutoutPartId] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<[number, number, number] | null>(null);
   const [baselineSnapshot, setBaselineSnapshot] = useState<SavedRunSnapshot | null>(() => loadStoredBaseline());
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
@@ -193,6 +196,17 @@ export default function App() {
     setSystemId(nextId);
     setParams(nextParams);
     setSelectedPartId(null);
+    setCutoutPartId(null);
+    setFocusTarget(null);
+    engineRef.current?.setSystem(nextId, nextParams);
+    setView('lab');
+  }, []);
+
+  const handleSelectSystemAndParams = useCallback((nextId: SystemId, nextParams: Record<string, number>) => {
+    setSystemId(nextId);
+    setParams(nextParams);
+    setSelectedPartId(null);
+    setCutoutPartId(null);
     setFocusTarget(null);
     engineRef.current?.setSystem(nextId, nextParams);
     setView('lab');
@@ -425,13 +439,9 @@ export default function App() {
 
         {view === 'compare' && (
           <CompareView
-            module={activeModule}
-            currentParams={params}
-            currentOutput={currentOutput}
-            baseline={baselineSnapshot}
-            onPinCurrent={handlePinCurrent}
-            onClearBaseline={handleClearBaseline}
-            onApplyPresetAsBaseline={handleApplyPresetAsBaseline}
+            activeSystemId={systemId}
+            liveParams={params}
+            onSelectSystemAndParams={handleSelectSystemAndParams}
           />
         )}
 
@@ -448,6 +458,7 @@ export default function App() {
             <div className="relative min-h-[340px] flex-1 overflow-hidden bg-[#eaeff4]">
               <EnergyViewport
                 systemId={systemId}
+                parts={activeModule.parts}
                 signals={currentOutput.signals}
                 selectedPartId={selectedPartId}
                 cutaway={cutaway}
@@ -456,6 +467,10 @@ export default function App() {
                 resetToken={resetCamToken}
                 focusTarget={focusTarget}
                 onSelectPart={handleSelectPart}
+                onOpenCutout={(pid) => {
+                  setSelectedPartId(pid);
+                  setCutoutPartId(pid);
+                }}
               />
 
               {/* Top-left unboxed system readout + quick switcher */}
@@ -601,8 +616,40 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Unified Collapsible Bottom Control Dock */}
-              <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center">
+              {/* Stage-by-stage Medium / Fuel / State Flow Strip + Bottom Control Dock */}
+              <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center max-w-[96vw]">
+                {showFlows && dockOpen && (
+                  <div
+                    className="pointer-events-auto mb-1.5 flex max-w-[94vw] items-center gap-1 overflow-x-auto rounded-md border border-slate-200/90 bg-white/95 px-2.5 py-1.5 shadow-sm"
+                    aria-label="Working fluid, fuel, and phase state at each stage"
+                  >
+                    {(SYSTEM_FLOW_STAGES[systemId] ?? []).map((fs, i, arr) => (
+                      <div key={`${fs.stage}-${i}`} className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPartId(fs.partId);
+                            setCutoutPartId(fs.partId);
+                          }}
+                          title={`Click to open zoomed cutout for ${fs.stage}`}
+                          className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10.5px] transition-colors hover:border-blue-400 hover:bg-blue-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: fs.color }}
+                          />
+                          <span className="font-semibold text-slate-800">{fs.medium}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-slate-600">{fs.state}</span>
+                        </button>
+                        {i < arr.length - 1 && (
+                          <span className="text-[11px] font-bold text-slate-400" aria-hidden="true">→</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setDockOpen((d) => !d)}
@@ -670,7 +717,7 @@ export default function App() {
                     )}
 
                     <span className="hidden text-[10.5px] text-slate-400 md:inline-block pl-1 whitespace-nowrap">
-                      Click any 3D part to inspect equations
+                      Hover part for name · Double-click for zoomed cutout
                     </span>
                   </div>
                 )}
@@ -692,6 +739,10 @@ export default function App() {
                 simTime={snapshot.simTime}
                 selectedPartId={selectedPartId}
                 onSelectPart={handleSelectPart}
+                onOpenCutout={(pid) => {
+                  setSelectedPartId(pid);
+                  setCutoutPartId(pid);
+                }}
                 activeFaults={activeFaults}
                 onInjectFault={handleInjectFault}
                 onClearFaults={() => engineRef.current?.clearFaults()}
@@ -704,6 +755,22 @@ export default function App() {
                 solverStepMs={snapshot.solverStepMs}
               />
             )}
+
+            {/* Zoomed Interactive Component Cutout Overlay Window */}
+            {cutoutPartId && (() => {
+              const part = activeModule.parts.find((p) => p.id === cutoutPartId);
+              if (!part) return null;
+              return (
+                <ComponentCutoutModal
+                  module={activeModule}
+                  part={part}
+                  params={params}
+                  output={currentOutput}
+                  onParamChange={handleParamChange}
+                  onClose={() => setCutoutPartId(null)}
+                />
+              );
+            })()}
           </div>
         )}
       </main>

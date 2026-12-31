@@ -18,6 +18,7 @@ export interface ExplainPanelProps {
   output: SimulationOutput;
   selectedPartId: string | null;
   onSelectPart: (partId: string | null) => void;
+  onOpenCutout?: (partId: string) => void;
   solverMode?: 'worker' | 'fallback';
   solverStepMs?: number;
 }
@@ -34,6 +35,7 @@ export function ExplainPanel({
   output,
   selectedPartId,
   onSelectPart,
+  onOpenCutout,
   solverMode = 'worker',
   solverStepMs = 0,
 }: ExplainPanelProps) {
@@ -72,7 +74,7 @@ export function ExplainPanel({
             Selected 3D Component
           </div>
           <span className="text-[10.5px] text-slate-500">
-            Click part in 3D or choose below
+            Hover part in 3D or choose below
           </span>
         </div>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Component selector">
@@ -111,7 +113,18 @@ export function ExplainPanel({
             </>
           )}
         </div>
-        <h3 className="mt-1 text-base font-semibold text-slate-900">{selectedPart.name}</h3>
+        <div className="mt-1 flex items-start justify-between gap-2">
+          <h3 className="text-base font-semibold text-slate-900">{selectedPart.name}</h3>
+          {onOpenCutout && (
+            <button
+              type="button"
+              onClick={() => onOpenCutout(selectedPart.id)}
+              className="shrink-0 rounded-md bg-slate-900 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              Zoomed Cutout
+            </button>
+          )}
+        </div>
         <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{selectedPart.summary}</p>
 
         <div className="mt-4 space-y-2">

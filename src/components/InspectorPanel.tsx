@@ -25,6 +25,7 @@ interface InspectorPanelProps {
   simTime: number;
   selectedPartId: string | null;
   onSelectPart: (partId: string | null) => void;
+  onOpenCutout?: (partId: string) => void;
   activeFaults: ActiveFault[];
   onInjectFault: (faultId: string) => void;
   onClearFaults: () => void;
@@ -50,6 +51,7 @@ export function InspectorPanel({
   simTime,
   selectedPartId,
   onSelectPart,
+  onOpenCutout,
   activeFaults,
   onInjectFault,
   onClearFaults,
@@ -313,6 +315,7 @@ export function InspectorPanel({
             output={output}
             selectedPartId={selectedPartId}
             onSelectPart={onSelectPart}
+            onOpenCutout={onOpenCutout}
             solverMode={solverMode}
             solverStepMs={solverStepMs}
           />

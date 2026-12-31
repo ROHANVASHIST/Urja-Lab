@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { SystemId } from '../physics/types';
+import { PartDoc, SystemId } from '../physics/types';
 import { buildEnergySystemScene, SceneHandle } from './builders';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 
 interface EnergyViewportProps {
   systemId: SystemId;
+  parts: PartDoc[];
   signals: Record<string, number>;
   selectedPartId: string | null;
   cutaway: boolean;
@@ -16,6 +17,7 @@ interface EnergyViewportProps {
   resetToken: number;
   focusTarget: [number, number, number] | null;
   onSelectPart: (partId: string | null) => void;
+  onOpenCutout?: (partId: string) => void;
 }
 
 function detectSoftwareGl(): boolean {
@@ -35,6 +37,7 @@ function detectSoftwareGl(): boolean {
 
 export function EnergyViewport({
   systemId,
+  parts,
   signals,
   selectedPartId,
   cutaway,
@@ -43,24 +46,32 @@ export function EnergyViewport({
   resetToken,
   focusTarget,
   onSelectPart,
+  onOpenCutout,
 }: EnergyViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const tipNameRef = useRef<HTMLDivElement | null>(null);
+  const tipRoleRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
   // Store latest mutable props in refs so React updates never rebuild the WebGL scene
+  const partsRef = useRef(parts);
   const signalsRef = useRef(signals);
   const cutawayRef = useRef(cutaway);
   const showFlowsRef = useRef(showFlows);
   const playingRef = useRef(playing);
   const selectedPartRef = useRef(selectedPartId);
   const onSelectPartRef = useRef(onSelectPart);
+  const onOpenCutoutRef = useRef(onOpenCutout);
 
+  partsRef.current = parts;
   signalsRef.current = signals;
   cutawayRef.current = cutaway;
   showFlowsRef.current = showFlows;
   playingRef.current = playing;
   selectedPartRef.current = selectedPartId;
   onSelectPartRef.current = onSelectPart;
+  onOpenCutoutRef.current = onOpenCutout;
 
   const sceneHandleRef = useRef<SceneHandle | null>(null);
   const rootSceneRef = useRef<THREE.Scene | null>(null);
@@ -119,6 +130,8 @@ export function EnergyViewport({
     scene.add(handle.group);
     sceneHandleRef.current = handle;
     handle.setHighlight(selectedPartRef.current);
+
+    if (tooltipRef.current) tooltipRef.current.style.opacity = '0';
 
     cameraGoalRef.current = {
       pos: new THREE.Vector3(...handle.defaultCameraPos),
@@ -221,7 +234,6 @@ export function EnergyViewport({
     controls.target.set(0, 4.5, 0);
     controls.update();
 
-    // Cancel camera glide immediately when user interacts
     const cancelGoal = () => {
       cameraGoalRef.current = null;
     };
@@ -239,26 +251,35 @@ export function EnergyViewport({
       renderer.compile(scene, camera);
     }
 
-    // Raycasting for click-to-explain and hover cursor feedback
+    // Raycasting for click-to-explain, double-click cutout, and cursor-following hover naming
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownPos = { x: 0, y: 0 };
+    let isDragging = false;
     let lastHover = 0;
 
-    const updatePointer = (ev: PointerEvent) => {
+    const updatePointer = (ev: PointerEvent | MouseEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      return rect;
+    };
+
+    const hideTooltip = () => {
+      if (tooltipRef.current) tooltipRef.current.style.opacity = '0';
     };
 
     const onPointerDown = (ev: PointerEvent) => {
       pointerDownPos = { x: ev.clientX, y: ev.clientY };
+      isDragging = true;
+      hideTooltip();
     };
 
     const onPointerUp = (ev: PointerEvent) => {
+      isDragging = false;
       const dx = ev.clientX - pointerDownPos.x;
       const dy = ev.clientY - pointerDownPos.y;
-      if (dx * dx + dy * dy > 25) return; // Ignore orbit drags
+      if (dx * dx + dy * dy > 25) return;
       const handle = sceneHandleRef.current;
       if (!handle) return;
       updatePointer(ev);
@@ -272,23 +293,70 @@ export function EnergyViewport({
       }
     };
 
-    const onPointerMove = (ev: PointerEvent) => {
-      const now = performance.now();
-      if (now - lastHover < 60) return;
-      lastHover = now;
+    const onDoubleClick = (ev: MouseEvent) => {
       const handle = sceneHandleRef.current;
       if (!handle) return;
       updatePointer(ev);
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(handle.pickables, false);
-      renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+      if (hits.length > 0) {
+        const partId = hits[0].object.userData.partId as string | undefined;
+        if (partId) {
+          onSelectPartRef.current(partId);
+          onOpenCutoutRef.current?.(partId);
+        }
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (isDragging) {
+        hideTooltip();
+        return;
+      }
+      const rect = updatePointer(ev);
+      const tip = tooltipRef.current;
+      if (tip) {
+        const x = Math.min(rect.width - 210, Math.max(12, ev.clientX - rect.left + 14));
+        const y = Math.min(rect.height - 64, Math.max(12, ev.clientY - rect.top + 14));
+        tip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+
+      const now = performance.now();
+      if (now - lastHover < 35) return;
+      lastHover = now;
+      const handle = sceneHandleRef.current;
+      if (!handle) return;
+
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(handle.pickables, false);
+      if (hits.length > 0) {
+        const partId = hits[0].object.userData.partId as string | undefined;
+        const partDoc = partId ? partsRef.current.find((p) => p.id === partId) : undefined;
+        renderer.domElement.style.cursor = 'pointer';
+        if (tip && tipNameRef.current && tipRoleRef.current && partDoc) {
+          tipNameRef.current.textContent = partDoc.name;
+          tipRoleRef.current.textContent = `${partDoc.role} · Double-click for cutout`;
+          tip.style.opacity = '1';
+        }
+        handle.setHighlight(partId ?? selectedPartRef.current);
+      } else {
+        renderer.domElement.style.cursor = 'grab';
+        hideTooltip();
+        handle.setHighlight(selectedPartRef.current);
+      }
+    };
+
+    const onPointerLeave = () => {
+      hideTooltip();
+      sceneHandleRef.current?.setHighlight(selectedPartRef.current);
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    renderer.domElement.addEventListener('dblclick', onDoubleClick);
 
-    // ResizeObserver for crisp layout integrity
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(1, entry.contentRect.width);
@@ -300,7 +368,6 @@ export function EnergyViewport({
     });
     ro.observe(container);
 
-    // Frame pacing loop (afterDraw fence on software WebGL per Three.js skill)
     let frameId = 0;
     let timerId = 0;
     let disposed = false;
@@ -341,7 +408,6 @@ export function EnergyViewport({
         elapsedSim += dt;
       }
 
-      // Smooth damped camera preset transitions
       const goal = cameraGoalRef.current;
       if (goal) {
         const k = 5.5;
@@ -392,6 +458,8 @@ export function EnergyViewport({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       renderer.domElement.removeEventListener('webglcontextlost', handleLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleRestored);
       envTex.dispose();
@@ -418,10 +486,21 @@ export function EnergyViewport({
   }
 
   return (
-    <div
-      ref={mountRef}
-      className="h-full w-full select-none outline-none"
-      aria-label="Interactive 3D energy system viewport. Drag to orbit, scroll to zoom, click any component to inspect its equations."
-    />
+    <div className="relative h-full w-full overflow-hidden">
+      <div
+        ref={mountRef}
+        className="h-full w-full select-none outline-none"
+        aria-label="Interactive 3D energy system viewport. Hover any component to see its name, click to inspect, double-click to open zoomed cutaway."
+      />
+      {/* Zero-lag cursor-following component name tooltip */}
+      <div
+        ref={tooltipRef}
+        style={{ opacity: 0, transition: 'opacity 120ms ease' }}
+        className="pointer-events-none fixed-none absolute top-0 left-0 z-20 max-w-[230px] rounded-md border border-slate-300 bg-white/95 px-2.5 py-1.5 shadow-md"
+      >
+        <div ref={tipNameRef} className="text-xs font-semibold leading-tight text-slate-900" />
+        <div ref={tipRoleRef} className="mt-0.5 text-[10px] leading-tight text-slate-500" />
+      </div>
+    </div>
   );
 }
