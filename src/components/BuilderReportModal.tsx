@@ -2,6 +2,7 @@ import { Download, Printer, X } from 'lucide-react';
 import { AutoSizeSuggestion, DispatchSimulationResult } from '../physics/builderDispatch';
 import { BuilderNetworkResult, PORT_TYPE_META } from '../physics/builderEngine';
 import { BuilderEdgeRecord, BuilderNodeRecord } from '../physics/storage';
+import { NetworkEconomicsResult } from '../physics/technoEconomics';
 
 interface BuilderReportModalProps {
   name: string;
@@ -9,6 +10,7 @@ interface BuilderReportModalProps {
   edges: BuilderEdgeRecord[];
   network: BuilderNetworkResult;
   simulation: DispatchSimulationResult;
+  economics?: NetworkEconomicsResult;
   suggestions: AutoSizeSuggestion[];
   onClose: () => void;
 }
@@ -27,6 +29,7 @@ export function BuilderReportModal({
   edges,
   network,
   simulation,
+  economics,
   suggestions,
   onClose,
 }: BuilderReportModalProps) {
@@ -56,6 +59,7 @@ export function BuilderReportModal({
 <h2>System Blocks</h2><table><thead><tr><th>Label</th><th>System</th><th>State</th><th>Primary Output</th><th>Effective MW</th><th>Losses</th></tr></thead><tbody>${blockRows}</tbody></table>
 <h2>Typed Port Connections</h2><table><thead><tr><th>Source</th><th>Destination</th><th>Carrier</th><th>Transfer</th><th>Utilization</th></tr></thead><tbody>${edgeRows}</tbody></table>
 <h2>24-Hour Dispatch KPIs (${escapeHtml(simulation.profile.label)})</h2><p style="font-size:12px">Generation: <strong>${simulation.dailyEnergyMWh.toFixed(1)} MWh</strong> · Demand: <strong>${simulation.dailyDemandMWh.toFixed(1)} MWh</strong> · Renewable Share: <strong>${simulation.renewableSharePct.toFixed(1)}%</strong> · Reliability: <strong>${simulation.reliabilityPct.toFixed(0)}%</strong> · Curtailment: <strong>${simulation.curtailmentMWh.toFixed(1)} MWh</strong> · Grid Import: <strong>${simulation.gridImportMWh.toFixed(1)} MWh</strong> · Storage Cycles: <strong>${simulation.storageCycles.toFixed(2)}/day</strong>.</p>
+${economics ? `<h2>Techno-Economic Summary</h2><p style="font-size:12px">Total CapEx: <strong>$${economics.totalCapexMUSD.toFixed(1)}M</strong> · Annual O&amp;M/Fuel: <strong>$${(economics.annualFixedOpexMUSD + economics.annualVarOpexMUSD + economics.annualFuelMUSD).toFixed(2)}M/yr</strong> · LCOE (Base): <strong>$${economics.lcoeBaseUSDPerMWh.toFixed(0)}/MWh</strong> · LCOE (+Carbon): <strong>$${economics.lcoeWithCarbonUSDPerMWh.toFixed(0)}/MWh</strong> · Simple Payback: <strong>${economics.simplePaybackYr >= 50 ? '50+ yr' : `${economics.simplePaybackYr.toFixed(1)} yr`}</strong> · Project NPV: <strong>${economics.npvMUSD >= 0 ? '+' : ''}$${economics.npvMUSD.toFixed(1)}M</strong> · Abated CO₂: <strong>${(economics.abatedCo2TonsYr / 1000).toFixed(1)} kt/yr</strong>.</p><p style="font-size:12px">20-Yr Project Finance: Equity/Debt <strong>$${economics.cashflow20Yr.equityInvestmentMUSD.toFixed(1)}M / $${economics.cashflow20Yr.debtPrincipalTotalMUSD.toFixed(1)}M</strong> · Min/Avg DSCR <strong>${economics.cashflow20Yr.minDscr === null ? '—' : `${economics.cashflow20Yr.minDscr.toFixed(2)}×`} / ${economics.cashflow20Yr.avgDscr === null ? '—' : `${economics.cashflow20Yr.avgDscr.toFixed(2)}×`}</strong> · 20-Yr Equity NPV <strong>${economics.cashflow20Yr.equityNpv20YrMUSD >= 0 ? '+' : ''}$${economics.cashflow20Yr.equityNpv20YrMUSD.toFixed(1)}M</strong> · Equity IRR <strong>${economics.cashflow20Yr.equityIrrAnnualPct === null ? 'N/A' : `${economics.cashflow20Yr.equityIrrAnnualPct.toFixed(1)}%`}</strong>.</p>` : ''}
 ${suggestions.length > 0 ? `<h2>Auto-Sizing Recommendations</h2><ul style="font-size:12px">${suggestions.map((s) => `<li><strong>${escapeHtml(s.nodeLabel)}</strong>: ${escapeHtml(s.paramLabel)} ${s.currentValue} → ${s.suggestedValue} ${escapeHtml(s.unit)} — ${escapeHtml(s.reason)}</li>`).join('')}</ul>` : ''}
 </body></html>`;
 
@@ -170,6 +174,25 @@ ${suggestions.length > 0 ? `<h2>Auto-Sizing Recommendations</h2><ul style="font-
               )}
             </div>
           </div>
+
+          {economics && (
+            <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3">
+              <h3 className="text-xs font-semibold text-slate-800">Techno-Economic Summary</h3>
+              <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-3">
+                <div>Total CapEx: <strong className="font-mono">${economics.totalCapexMUSD.toFixed(1)}M</strong></div>
+                <div>Annual O&amp;M + Fuel: <strong className="font-mono">${(economics.annualFixedOpexMUSD + economics.annualVarOpexMUSD + economics.annualFuelMUSD).toFixed(2)}M/yr</strong></div>
+                <div>LCOE (Base): <strong className="font-mono">${economics.lcoeBaseUSDPerMWh.toFixed(0)}/MWh</strong></div>
+                <div>LCOE (+Carbon): <strong className="font-mono text-blue-700">${economics.lcoeWithCarbonUSDPerMWh.toFixed(0)}/MWh</strong></div>
+                <div>Payback: <strong className="font-mono">{economics.simplePaybackYr >= 50 ? '50+ yr' : `${economics.simplePaybackYr.toFixed(1)} yr`}</strong></div>
+                <div>NPV: <strong className={`font-mono ${economics.npvMUSD >= 0 ? 'text-teal-700' : 'text-orange-700'}`}>{economics.npvMUSD >= 0 ? '+' : ''}${economics.npvMUSD.toFixed(1)}M</strong></div>
+                <div>Abated CO₂: <strong className="font-mono">{(economics.abatedCo2TonsYr / 1000).toFixed(1)} kt/yr</strong></div>
+                <div>Fossil Grid Ref: <strong className="font-mono">${economics.fossilBaselineLcoeUSDPerMWh.toFixed(0)}/MWh</strong></div>
+                <div>Min / Avg DSCR: <strong className="font-mono">{economics.cashflow20Yr.minDscr === null ? '—' : `${economics.cashflow20Yr.minDscr.toFixed(2)}×`} / {economics.cashflow20Yr.avgDscr === null ? '—' : `${economics.cashflow20Yr.avgDscr.toFixed(2)}×`}</strong></div>
+                <div>20-Yr Equity NPV: <strong className={`font-mono ${economics.cashflow20Yr.equityNpv20YrMUSD >= 0 ? 'text-teal-700' : 'text-orange-700'}`}>{economics.cashflow20Yr.equityNpv20YrMUSD >= 0 ? '+' : ''}${economics.cashflow20Yr.equityNpv20YrMUSD.toFixed(1)}M</strong></div>
+                <div>Equity IRR: <strong className="font-mono">{economics.cashflow20Yr.equityIrrAnnualPct === null ? 'N/A' : `${economics.cashflow20Yr.equityIrrAnnualPct.toFixed(1)}%`}</strong></div>
+              </div>
+            </div>
+          )}
 
           {/* Blocks Inventory Table */}
           <div>

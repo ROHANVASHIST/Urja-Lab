@@ -4,10 +4,12 @@ import {
   ArrowUpRight,
   Bookmark,
   Copy,
+  DollarSign,
   Download,
   FileText,
   FolderOpen,
   Grid,
+  Grid3x3,
   LayoutGrid,
   Pause,
   Play,
@@ -33,7 +35,6 @@ import {
   getProfiledNodeParams,
   getWeatherProfile,
   simulateBuilder24h,
-  WeatherProfileId,
 } from '../physics/builderDispatch';
 import {
   autoLayoutTopology,
@@ -49,13 +50,24 @@ import { SYSTEM_LIST, SYSTEM_MODULES } from '../physics/catalogue';
 import {
   BuilderEdgeRecord,
   BuilderNodeRecord,
+  loadCustomWeatherProfiles,
   loadSavedTopologies,
+  loadStoredEconAssumptions,
+  persistCustomWeatherProfiles,
+  persistEconAssumptions,
   persistSavedTopologies,
   SavedBuilderTopology,
+  StoredCustomProfile,
 } from '../physics/storage';
+import {
+  DEFAULT_ECON_ASSUMPTIONS,
+  EconomicAssumptions,
+  evaluateNetworkEconomics,
+} from '../physics/technoEconomics';
 import { PortDef, PortType, SystemId } from '../physics/types';
 import { BuilderCompareModal } from './BuilderCompareModal';
 import { BuilderDispatchDock } from './BuilderDispatchDock';
+import { BuilderEconomicsModal, EconomicsModalTab } from './BuilderEconomicsModal';
 import { BuilderReportModal } from './BuilderReportModal';
 
 interface BuilderViewProps {
@@ -125,11 +137,21 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const [zoom, setZoom] = useState(1);
 
   // 24-hour weather & demand dispatch state
-  const [profileId, setProfileId] = useState<WeatherProfileId>('summer-peak');
+  const [profileId, setProfileId] = useState<string>('summer-peak');
+  const [customProfiles, setCustomProfiles] = useState<StoredCustomProfile[]>(() =>
+    loadCustomWeatherProfiles(),
+  );
   const [dispatchHour, setDispatchHour] = useState(12);
   const [dispatchPlaying, setDispatchPlaying] = useState(false);
   const [dispatchSpeed, setDispatchSpeed] = useState<1 | 2 | 4>(1);
   const [dispatchDockOpen, setDispatchDockOpen] = useState(true);
+
+  // Techno-economics assumptions & modal state
+  const [econAssumptions, setEconAssumptions] = useState<EconomicAssumptions>(() =>
+    loadStoredEconAssumptions(DEFAULT_ECON_ASSUMPTIONS),
+  );
+  const [econModalOpen, setEconModalOpen] = useState(false);
+  const [econModalTab, setEconModalTab] = useState<EconomicsModalTab>('economics');
 
   // Compare & Report modals
   const [compareOpen, setCompareOpen] = useState(false);
@@ -140,10 +162,13 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const dragRef = useRef<{ nodeId: string; dx: number; dy: number; pushedHistory: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const weatherProfile = useMemo(() => getWeatherProfile(profileId), [profileId]);
+  const weatherProfile = useMemo(
+    () => getWeatherProfile(profileId, customProfiles),
+    [customProfiles, profileId],
+  );
   const dispatchSim = useMemo(
-    () => simulateBuilder24h(nodes, edges, profileId),
-    [edges, nodes, profileId],
+    () => simulateBuilder24h(nodes, edges, weatherProfile),
+    [edges, nodes, weatherProfile],
   );
   const currentHourPoint = dispatchSim.hourly[Math.max(0, Math.min(23, Math.floor(dispatchHour)))];
 
@@ -159,6 +184,10 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const network = useMemo(
     () => evaluateBuilderNetwork(effectiveNodes, edges),
     [edges, effectiveNodes],
+  );
+  const networkEcon = useMemo(
+    () => evaluateNetworkEconomics(nodes, edges, dispatchSim, econAssumptions),
+    [dispatchSim, econAssumptions, edges, nodes],
   );
   const autoSizeSuggestions = useMemo(
     () => computeAutoSizingSuggestions(nodes, edges, evaluateBuilderNetwork(nodes, edges)),
@@ -194,6 +223,42 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
     window.setTimeout(() => {
       setNotice((prev) => (prev?.text === text ? null : prev));
     }, 3400);
+  }, []);
+
+  const handleUpdateEconAssumptions = useCallback((next: EconomicAssumptions) => {
+    setEconAssumptions(next);
+    persistEconAssumptions(next);
+  }, []);
+
+  const handleSaveCustomProfile = useCallback(
+    (profile: StoredCustomProfile, activate: boolean) => {
+      setCustomProfiles((prev) => {
+        const next = [profile, ...prev.filter((p) => p.id !== profile.id)].slice(0, 15);
+        persistCustomWeatherProfiles(next);
+        return next;
+      });
+      if (activate) setProfileId(profile.id);
+      showNotice('info', `Saved custom curve "${profile.label}" locally`);
+    },
+    [showNotice],
+  );
+
+  const handleDeleteCustomProfile = useCallback(
+    (id: string) => {
+      setCustomProfiles((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        persistCustomWeatherProfiles(next);
+        return next;
+      });
+      if (profileId === id) setProfileId('summer-peak');
+      showNotice('info', 'Removed custom weather profile');
+    },
+    [profileId, showNotice],
+  );
+
+  const openEconModal = useCallback((t: EconomicsModalTab) => {
+    setEconModalTab(t);
+    setEconModalOpen(true);
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -694,6 +759,24 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
 
           <button
             type="button"
+            onClick={() => openEconModal('economics')}
+            className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50/70 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+            title="Open CapEx, OpEx, LCOE, and carbon price analysis"
+          >
+            <DollarSign className="h-3 w-3" />
+            Economics
+          </button>
+          <button
+            type="button"
+            onClick={() => openEconModal('sensitivity')}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-teal-500 hover:text-teal-700 cursor-pointer whitespace-nowrap"
+            title="Run 2D parameter sensitivity heatmap"
+          >
+            <Grid3x3 className="h-3 w-3" />
+            Heatmap
+          </button>
+          <button
+            type="button"
             onClick={() => setCompareOpen(true)}
             className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer whitespace-nowrap"
             title="Compare two saved builds side by side"
@@ -766,6 +849,17 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
             <span className="font-mono font-semibold tabular-nums text-slate-800">
               {network.carbonIntensityGPerKwh} g/kWh
             </span>
+          </div>
+          <div>
+            <span className="text-slate-500">LCOE </span>
+            <button
+              type="button"
+              onClick={() => openEconModal('economics')}
+              className="font-mono font-semibold tabular-nums text-blue-700 hover:underline cursor-pointer"
+              title="Click to inspect full CapEx, OpEx, LCOE, and Carbon Price trade-off"
+            >
+              ${networkEcon.lcoeWithCarbonUSDPerMWh.toFixed(0)}/MWh
+            </button>
           </div>
           {network.trippedBlocks > 0 && (
             <span className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-800">
@@ -1467,6 +1561,44 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                     </div>
                   )}
 
+                  {/* Per-Block Economics Card */}
+                  {(() => {
+                    const be = networkEcon.perBlock.find((b) => b.nodeId === selectedNode.id);
+                    if (!be) return null;
+                    return (
+                      <div className="rounded-md border border-blue-200 bg-blue-50/40 p-2.5 text-[10.5px] space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-blue-900">Block Economics</span>
+                          <button
+                            type="button"
+                            onClick={() => openEconModal('economics')}
+                            className="text-[10px] font-medium text-blue-700 hover:underline cursor-pointer"
+                          >
+                            Breakdown
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+                          <div>
+                            <div className="font-sans text-[9px] text-slate-500">CapEx</div>
+                            <div className="font-semibold text-slate-900">${be.capexMUSD.toFixed(2)}M</div>
+                          </div>
+                          <div>
+                            <div className="font-sans text-[9px] text-slate-500">O&amp;M/yr</div>
+                            <div className="font-semibold text-slate-900">
+                              ${((be.annualFixedOpexMUSD + be.annualVarFuelMUSD) * 1000).toFixed(0)}k
+                            </div>
+                          </div>
+                          <div>
+                            <div className="font-sans text-[9px] text-slate-500">LCOE</div>
+                            <div className="font-semibold text-blue-700">
+                              ${be.lcoeWithCarbonUSDPerMWh.toFixed(0)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* All Block Parameters */}
                   <div className="space-y-3 border-t border-slate-200 pt-3">
                     <div className="flex items-center justify-between">
@@ -1559,6 +1691,131 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                     <div className="font-mono text-sm font-semibold text-slate-900">
                       {network.carbonIntensityGPerKwh} g/kWh
                     </div>
+                  </div>
+                </div>
+
+                {/* Live Techno-Economics & Carbon Price Slider */}
+                <div className="rounded-md border border-blue-200 bg-blue-50/40 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Techno-Economics</span>
+                    <button
+                      type="button"
+                      onClick={() => openEconModal('economics')}
+                      className="text-[10.5px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Full Analysis
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] tabular-nums">
+                    <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                      <div className="font-sans text-[9px] text-slate-500">CapEx</div>
+                      <div className="font-semibold text-slate-900">
+                        ${networkEcon.totalCapexMUSD.toFixed(1)}M
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                      <div className="font-sans text-[9px] text-slate-500">LCOE</div>
+                      <div className="font-semibold text-blue-700">
+                        ${networkEcon.lcoeWithCarbonUSDPerMWh.toFixed(0)}
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                      <div className="font-sans text-[9px] text-slate-500">Payback</div>
+                      <div className="font-semibold text-teal-700">
+                        {networkEcon.simplePaybackYr >= 50
+                          ? '50+'
+                          : `${networkEcon.simplePaybackYr.toFixed(1)}y`}
+                      </div>
+                    </div>
+                  </div>
+                  <label className="block space-y-1 text-[10.5px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-slate-700">Carbon Price</span>
+                      <span className="font-mono font-semibold text-orange-700">
+                        ${econAssumptions.carbonPriceUSDPerTon}/tCO₂
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={250}
+                      step={5}
+                      value={econAssumptions.carbonPriceUSDPerTon}
+                      onChange={(e) =>
+                        handleUpdateEconAssumptions({
+                          ...econAssumptions,
+                          carbonPriceUSDPerTon: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-orange-600 cursor-pointer"
+                    />
+                    <div className="flex justify-between font-mono text-[9.5px] text-slate-500">
+                      <span>Base ${networkEcon.lcoeBaseUSDPerMWh.toFixed(0)}</span>
+                      <span>Grid ${networkEcon.fossilBaselineLcoeUSDPerMWh.toFixed(0)}/MWh</span>
+                    </div>
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-[10.5px] tabular-nums">
+                    <div className="rounded border border-slate-200 bg-white px-2 py-1 flex items-center justify-between">
+                      <span className="font-sans text-[9px] text-slate-500">Min DSCR</span>
+                      <span
+                        className={`font-semibold ${
+                          networkEcon.cashflow20Yr.minDscr === null
+                            ? 'text-slate-500'
+                            : networkEcon.cashflow20Yr.minDscr >= 1.3
+                              ? 'text-teal-700'
+                              : networkEcon.cashflow20Yr.minDscr >= 1.0
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                        }`}
+                      >
+                        {networkEcon.cashflow20Yr.minDscr === null
+                          ? '—'
+                          : `${networkEcon.cashflow20Yr.minDscr.toFixed(2)}×`}
+                      </span>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-white px-2 py-1 flex items-center justify-between">
+                      <span className="font-sans text-[9px] text-slate-500">20y NPV</span>
+                      <span
+                        className={`font-semibold ${
+                          networkEcon.cashflow20Yr.equityNpv20YrMUSD >= 0
+                            ? 'text-teal-700'
+                            : 'text-orange-700'
+                        }`}
+                      >
+                        {networkEcon.cashflow20Yr.equityNpv20YrMUSD >= 0 ? '+' : ''}$
+                        {networkEcon.cashflow20Yr.equityNpv20YrMUSD.toFixed(0)}M
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEconModal('cashflow')}
+                      className="rounded border border-blue-200 bg-white px-2 py-1 text-[10px] font-semibold text-blue-700 hover:bg-blue-50 cursor-pointer"
+                    >
+                      20y Cashflow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEconModal('montecarlo')}
+                      className="rounded border border-orange-200 bg-white px-2 py-1 text-[10px] font-semibold text-orange-700 hover:bg-orange-50 cursor-pointer"
+                    >
+                      Monte Carlo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEconModal('sensitivity')}
+                      className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:border-teal-500 hover:text-teal-700 cursor-pointer"
+                    >
+                      2D Heatmap
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEconModal('weather')}
+                      className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:border-blue-500 hover:text-blue-700 cursor-pointer"
+                    >
+                      Custom Day
+                    </button>
                   </div>
                 </div>
 
@@ -1746,6 +2003,8 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
         onToggleOpen={() => setDispatchDockOpen((o) => !o)}
         profileId={profileId}
         onProfileChange={setProfileId}
+        customProfiles={customProfiles}
+        onOpenCurveEditor={() => openEconModal('weather')}
         simulation={dispatchSim}
         hour={dispatchHour}
         onHourChange={setDispatchHour}
@@ -1768,8 +2027,41 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           }}
           availableTopologies={[...STARTER_BLUEPRINTS, ...savedTopologies]}
           initialProfileId={profileId}
+          assumptions={econAssumptions}
+          customProfiles={customProfiles}
           onLoadTopology={handleLoadTopology}
           onClose={() => setCompareOpen(false)}
+        />
+      )}
+
+      {/* Techno-Economics, 2D Sensitivity Heatmap & Custom 24h Curve Modal */}
+      {econModalOpen && (
+        <BuilderEconomicsModal
+          initialTab={econModalTab}
+          nodes={nodes}
+          edges={edges}
+          economics={networkEcon}
+          assumptions={econAssumptions}
+          onAssumptionsChange={handleUpdateEconAssumptions}
+          activeProfile={weatherProfile}
+          customProfiles={customProfiles}
+          onSaveCustomProfile={handleSaveCustomProfile}
+          onDeleteCustomProfile={handleDeleteCustomProfile}
+          onSelectProfile={setProfileId}
+          onApplyParams={(xNodeId, xParamId, xVal, yNodeId, yParamId, yVal) => {
+            pushHistory(nodes, edges);
+            setNodes((prev) =>
+              prev.map((n) => {
+                if (n.id !== xNodeId && n.id !== yNodeId) return n;
+                const np = { ...n.params };
+                if (n.id === xNodeId) np[xParamId] = xVal;
+                if (n.id === yNodeId) np[yParamId] = yVal;
+                return { ...n, params: np };
+              }),
+            );
+            showNotice('info', 'Applied optimal 2D sweep parameters to blocks');
+          }}
+          onClose={() => setEconModalOpen(false)}
         />
       )}
 
@@ -1781,6 +2073,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           edges={edges}
           network={network}
           simulation={dispatchSim}
+          economics={networkEcon}
           suggestions={autoSizeSuggestions}
           onClose={() => setReportOpen(false)}
         />

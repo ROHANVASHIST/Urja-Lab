@@ -101,6 +101,73 @@ export function persistSavedTopologies(topologies: SavedBuilderTopology[]): void
   }
 }
 
+export const STORAGE_CUSTOM_PROFILES_KEY = 'urjalab_custom_profiles_v1';
+export const STORAGE_ECON_KEY = 'urjalab_econ_assumptions_v1';
+
+export interface StoredCustomProfile {
+  id: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  solar: number[];
+  wind: number[];
+  demand: number[];
+}
+
+export function loadCustomWeatherProfiles(): StoredCustomProfile[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_CUSTOM_PROFILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is StoredCustomProfile =>
+        Boolean(
+          p &&
+            typeof p.id === 'string' &&
+            Array.isArray(p.solar) &&
+            p.solar.length === 24 &&
+            Array.isArray(p.wind) &&
+            p.wind.length === 24 &&
+            Array.isArray(p.demand) &&
+            p.demand.length === 24,
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function persistCustomWeatherProfiles(profiles: StoredCustomProfile[]): void {
+  try {
+    localStorage.setItem(STORAGE_CUSTOM_PROFILES_KEY, JSON.stringify(profiles.slice(0, 15)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadStoredEconAssumptions<T extends object>(fallback: T): T {
+  try {
+    const raw = localStorage.getItem(STORAGE_ECON_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return { ...fallback, ...parsed } as T;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+export function persistEconAssumptions<T extends object>(assumptions: T): void {
+  try {
+    localStorage.setItem(STORAGE_ECON_KEY, JSON.stringify(assumptions));
+  } catch {
+    // ignore
+  }
+}
+
 export function hasCompletedTour(): boolean {
   try {
     return localStorage.getItem(STORAGE_TOUR_DONE_KEY) === '1';

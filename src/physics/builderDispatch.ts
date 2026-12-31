@@ -10,7 +10,7 @@ export type WeatherProfileId =
   | 'cloudy-calm';
 
 export interface WeatherProfile {
-  id: WeatherProfileId;
+  id: string;
   label: string;
   shortLabel: string;
   description: string;
@@ -61,8 +61,15 @@ export const WEATHER_PROFILES: WeatherProfile[] = [
   },
 ];
 
-export function getWeatherProfile(id: WeatherProfileId): WeatherProfile {
-  return WEATHER_PROFILES.find((p) => p.id === id) ?? WEATHER_PROFILES[0];
+export function getWeatherProfile(
+  id: string,
+  customProfiles?: WeatherProfile[],
+): WeatherProfile {
+  const fromBuiltIn = WEATHER_PROFILES.find((p) => p.id === id);
+  if (fromBuiltIn) return fromBuiltIn;
+  const fromCustom = customProfiles?.find((p) => p.id === id);
+  if (fromCustom) return fromCustom;
+  return WEATHER_PROFILES[0];
 }
 
 const SOLAR_IDS = new Set<SystemId>(['solar-pv', 'csp']);
@@ -300,9 +307,9 @@ export interface DispatchSimulationResult {
 export function simulateBuilder24h(
   nodes: BuilderNodeRecord[],
   edges: BuilderEdgeRecord[],
-  profileId: WeatherProfileId,
+  profileOrId: WeatherProfile | WeatherProfileId,
 ): DispatchSimulationResult {
-  const profile = getWeatherProfile(profileId);
+  const profile = typeof profileOrId === 'string' ? getWeatherProfile(profileOrId) : profileOrId;
   const baseNet = evaluateBuilderNetwork(nodes, edges);
 
   // Classify nodes and compute nominal MW ratings
@@ -688,12 +695,12 @@ export interface TopologyCompareResult {
 export function compareTopologies(
   topoA: SavedBuilderTopology,
   topoB: SavedBuilderTopology,
-  profileId: WeatherProfileId,
+  profileOrId: WeatherProfile | WeatherProfileId,
 ): TopologyCompareResult {
   return {
     netA: evaluateBuilderNetwork(topoA.nodes, topoA.edges),
     netB: evaluateBuilderNetwork(topoB.nodes, topoB.edges),
-    simA: simulateBuilder24h(topoA.nodes, topoA.edges, profileId),
-    simB: simulateBuilder24h(topoB.nodes, topoB.edges, profileId),
+    simA: simulateBuilder24h(topoA.nodes, topoA.edges, profileOrId),
+    simB: simulateBuilder24h(topoB.nodes, topoB.edges, profileOrId),
   };
 }

@@ -2,15 +2,23 @@ import { ArrowLeftRight, CheckCircle2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   compareTopologies,
+  getWeatherProfile,
   WEATHER_PROFILES,
-  WeatherProfileId,
+  WeatherProfile,
 } from '../physics/builderDispatch';
 import { SavedBuilderTopology } from '../physics/storage';
+import {
+  DEFAULT_ECON_ASSUMPTIONS,
+  EconomicAssumptions,
+  evaluateNetworkEconomics,
+} from '../physics/technoEconomics';
 
 interface BuilderCompareModalProps {
   currentTopology: SavedBuilderTopology;
   availableTopologies: SavedBuilderTopology[];
-  initialProfileId: WeatherProfileId;
+  initialProfileId: string;
+  assumptions?: EconomicAssumptions;
+  customProfiles?: WeatherProfile[];
   onLoadTopology: (topo: SavedBuilderTopology) => void;
   onClose: () => void;
 }
@@ -19,6 +27,8 @@ export function BuilderCompareModal({
   currentTopology,
   availableTopologies,
   initialProfileId,
+  assumptions = DEFAULT_ECON_ASSUMPTIONS,
+  customProfiles = [],
   onLoadTopology,
   onClose,
 }: BuilderCompareModalProps) {
@@ -26,16 +36,33 @@ export function BuilderCompareModal({
     () => [currentTopology, ...availableTopologies],
     [availableTopologies, currentTopology],
   );
+  const allProfiles = useMemo(
+    () => [...WEATHER_PROFILES, ...customProfiles],
+    [customProfiles],
+  );
   const [idA, setIdA] = useState(currentTopology.id);
   const [idB, setIdB] = useState(availableTopologies[0]?.id ?? currentTopology.id);
-  const [profileId, setProfileId] = useState<WeatherProfileId>(initialProfileId);
+  const [profileId, setProfileId] = useState<string>(initialProfileId);
 
   const topoA = allOptions.find((t) => t.id === idA) ?? currentTopology;
   const topoB = allOptions.find((t) => t.id === idB) ?? allOptions[1] ?? currentTopology;
+  const activeProfile = useMemo(
+    () => getWeatherProfile(profileId, customProfiles),
+    [customProfiles, profileId],
+  );
 
   const cmp = useMemo(
-    () => compareTopologies(topoA, topoB, profileId),
-    [profileId, topoA, topoB],
+    () => compareTopologies(topoA, topoB, activeProfile),
+    [activeProfile, topoA, topoB],
+  );
+
+  const econA = useMemo(
+    () => evaluateNetworkEconomics(topoA.nodes, topoA.edges, cmp.simA, assumptions),
+    [assumptions, cmp.simA, topoA.edges, topoA.nodes],
+  );
+  const econB = useMemo(
+    () => evaluateNetworkEconomics(topoB.nodes, topoB.edges, cmp.simB, assumptions),
+    [assumptions, cmp.simB, topoB.edges, topoB.nodes],
   );
 
   // Overlaid 24h net balance / SOC SVG
@@ -140,6 +167,30 @@ export function BuilderCompareModal({
       precision: 0,
       higherBetter: false,
     },
+    {
+      label: 'Total CapEx',
+      a: econA.totalCapexMUSD,
+      b: econB.totalCapexMUSD,
+      unit: '$M',
+      precision: 1,
+      higherBetter: false,
+    },
+    {
+      label: `LCOE (+$${assumptions.carbonPriceUSDPerTon}/tCO₂)`,
+      a: econA.lcoeWithCarbonUSDPerMWh,
+      b: econB.lcoeWithCarbonUSDPerMWh,
+      unit: '$/MWh',
+      precision: 0,
+      higherBetter: false,
+    },
+    {
+      label: 'Simple Payback',
+      a: econA.simplePaybackYr,
+      b: econB.simplePaybackYr,
+      unit: 'yr',
+      precision: 1,
+      higherBetter: false,
+    },
   ];
 
   return (
@@ -205,10 +256,10 @@ export function BuilderCompareModal({
               <span className="font-semibold text-slate-700">Weather & Demand Day</span>
               <select
                 value={profileId}
-                onChange={(e) => setProfileId(e.target.value as WeatherProfileId)}
+                onChange={(e) => setProfileId(e.target.value)}
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900"
               >
-                {WEATHER_PROFILES.map((p) => (
+                {allProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>

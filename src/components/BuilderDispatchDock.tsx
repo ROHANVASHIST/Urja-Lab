@@ -1,15 +1,17 @@
-import { ChevronDown, ChevronUp, Pause, Play, Sun, Wind } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pause, Play, SlidersHorizontal, Sun, Wind } from 'lucide-react';
 import {
   DispatchSimulationResult,
   WEATHER_PROFILES,
-  WeatherProfileId,
+  WeatherProfile,
 } from '../physics/builderDispatch';
 
 interface BuilderDispatchDockProps {
   open: boolean;
   onToggleOpen: () => void;
-  profileId: WeatherProfileId;
-  onProfileChange: (id: WeatherProfileId) => void;
+  profileId: string;
+  onProfileChange: (id: string) => void;
+  customProfiles?: WeatherProfile[];
+  onOpenCurveEditor?: () => void;
   simulation: DispatchSimulationResult;
   hour: number;
   onHourChange: (h: number) => void;
@@ -24,6 +26,8 @@ export function BuilderDispatchDock({
   onToggleOpen,
   profileId,
   onProfileChange,
+  customProfiles = [],
+  onOpenCurveEditor,
   simulation,
   hour,
   onHourChange,
@@ -134,9 +138,9 @@ export function BuilderDispatchDock({
           </div>
         </div>
 
-        {/* Profile Selector Pills + Daily KPIs */}
+        {/* Profile Selector Pills + Custom Curves Shortcut */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {WEATHER_PROFILES.map((p) => (
+          {[...WEATHER_PROFILES, ...customProfiles].map((p) => (
             <button
               key={p.id}
               type="button"
@@ -151,6 +155,17 @@ export function BuilderDispatchDock({
               {p.shortLabel}
             </button>
           ))}
+          {onOpenCurveEditor && (
+            <button
+              type="button"
+              onClick={onOpenCurveEditor}
+              title="Edit or create custom 24-hour solar, wind, and demand curves"
+              className="inline-flex items-center gap-1 rounded border border-dashed border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:border-blue-500 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="h-2.5 w-2.5" />
+              Edit Curves
+            </button>
+          )}
         </div>
       </div>
 
