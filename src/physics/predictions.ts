@@ -93,4 +93,43 @@ export const PREDICTION_CHALLENGES: Record<SystemId, PredictionChallenge> = {
     explanation: 'Carnot COP = T_hot / (T_hot − T_cold). Shrinking the temperature lift ΔT reduces the compressor work required per kilowatt of delivered heat.',
     suggestedParamChange: 'Lower Heating Supply Temp from 55 to 35 °C.',
   },
+  electrolyser: {
+    id: 'elec-current-density',
+    systemId: 'electrolyser',
+    prompt: 'Raising PEM current density from 0.6 A/cm² to 2.8 A/cm² produces more H₂ per cell, but what happens to stack HHV efficiency?',
+    options: [
+      { id: 'rises', label: 'Increases because of higher flow' },
+      { id: 'drops', label: 'Drops because V_cell climbs above 2.0 V' },
+      { id: 'constant', label: 'Stays constant at 100%' },
+    ],
+    correctOptionId: 'drops',
+    explanation: 'Stack HHV efficiency is (1.481 V / V_cell) × η_F. Higher current density amplifies ohmic (j·r_Ω) and bubble concentration overpotentials, converting extra input power into waste heat.',
+    suggestedParamChange: 'Compare Part-Load High Efficiency vs High-Density Overload presets.',
+  },
+  'steam-plant': {
+    id: 'steam-supercritical',
+    systemId: 'steam-plant',
+    prompt: 'What happens to net thermal efficiency when steam pressure crosses water’s critical point (220.64 bar) and live steam temperature rises from 540 °C to 620 °C?',
+    options: [
+      { id: 'higher', label: 'Rises significantly toward ~43–48%' },
+      { id: 'lower', label: 'Falls because boiling stops' },
+      { id: 'same', label: 'Unchanged if fuel input is fixed' },
+    ],
+    correctOptionId: 'higher',
+    explanation: 'Above 220.64 bar, water transitions continuously without latent boiling. Higher mean heat-addition temperature lifts the Carnot ceiling η = 1 − T_cond/T_steam and improves net Rankine efficiency.',
+    suggestedParamChange: 'Switch between Subcritical and Ultra-Supercritical presets.',
+  },
+  'fuel-cell': {
+    id: 'fc-flooding-cliff',
+    systemId: 'fuel-cell',
+    prompt: 'During cathode water flooding at high load current density, why does fuel cell voltage suddenly collapse?',
+    options: [
+      { id: 'act', label: 'Higher activation energy at startup' },
+      { id: 'conc', label: 'O₂ starvation spikes concentration loss' },
+      { id: 'ocv', label: 'Standard reversible voltage doubles' },
+    ],
+    correctOptionId: 'conc',
+    explanation: 'Liquid water blocks gas-diffusion pores in the cathode, starving catalyst sites of oxygen. The exponential concentration term m·exp(n·j) collapses cell voltage and converts H₂ enthalpy to waste heat.',
+    suggestedParamChange: 'Click Cathode Water Flooding in the bottom dock.',
+  },
 };

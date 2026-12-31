@@ -4,7 +4,10 @@ export type SystemId =
   | 'battery'
   | 'microgrid'
   | 'hydro'
-  | 'heat-pump';
+  | 'heat-pump'
+  | 'electrolyser'
+  | 'steam-plant'
+  | 'fuel-cell';
 
 export type SystemFamily =
   | 'Renewable generation'
@@ -223,6 +226,7 @@ export interface SystemModule {
   presets: PresetDef[];
   faults: FaultDef[];
   parts: PartDoc[];
+  ports?: PortDef[];
   channels: ChannelDef[];
   references: string[];
   validation: ValidationInfo;

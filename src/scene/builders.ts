@@ -1279,6 +1279,657 @@ function buildHeatPump(tex: ProceduralTextureSet): SceneHandle {
   };
 }
 
+// =========================================================================
+// 7. PEM ELECTROLYSER (Rectifier + DI Water Skid + Bipolar Stack + Gas Sep)
+// =========================================================================
+function buildElectrolyser(tex: ProceduralTextureSet): SceneHandle {
+  const group = new THREE.Group();
+  const pickables: THREE.Object3D[] = [];
+  addContactShadow(group, tex.contactShadow, 10.6, 5.4);
+
+  const concMat = new THREE.MeshStandardMaterial({ map: tex.concrete, roughness: 0.9 });
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.16, 4.0), concMat);
+  pad.position.y = 0.08;
+  pad.userData.noHighlight = true;
+  group.add(pad);
+
+  // 1. AC/DC Power Rectifier Cabinet
+  const rectGroup = new THREE.Group();
+  const rectCab = new THREE.Mesh(
+    new THREE.BoxGeometry(1.5, 2.35, 1.55),
+    new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42, metalness: 0.55 }),
+  );
+  rectCab.position.set(-3.2, 1.34, 0);
+  rectGroup.add(rectCab);
+  const rectTop = new THREE.Mesh(
+    new THREE.BoxGeometry(1.56, 0.18, 1.6),
+    new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.35 }),
+  );
+  rectTop.position.set(-3.2, 2.55, 0);
+  rectGroup.add(rectTop);
+  const rectLedMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.65 });
+  const rectLed = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.24, 0.05), rectLedMat);
+  rectLed.position.set(-3.2, 1.92, 0.79);
+  rectLed.userData.preserveEmissive = true;
+  rectGroup.add(rectLed);
+  // Twin DC busbars feeding the PEM stack
+  const copperMat = new THREE.MeshStandardMaterial({ color: '#c2692a', metalness: 0.88, roughness: 0.24 });
+  for (const bz of [-0.22, 0.22]) {
+    const bus = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.09, 0.11), copperMat);
+    bus.position.set(-1.68, 1.68, bz);
+    rectGroup.add(bus);
+  }
+  tagPart(rectGroup, 'rectifier', pickables);
+  group.add(rectGroup);
+
+  // 2. DI Water Feed & Polishing Skid
+  const waterGroup = new THREE.Group();
+  const diTank = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.56, 0.56, 1.45, 24),
+    new THREE.MeshPhysicalMaterial({ color: '#0ea5e9', roughness: 0.22, transparent: true, opacity: 0.78, clearcoat: 0.6 }),
+  );
+  diTank.position.set(-1.55, 0.9, 1.38);
+  waterGroup.add(diTank);
+  const diCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.58, 0.58, 0.12, 24),
+    new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.78, roughness: 0.28 }),
+  );
+  diCap.position.set(-1.55, 1.66, 1.38);
+  waterGroup.add(diCap);
+  const pump = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.26, 0.26, 0.52, 16),
+    new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.72, roughness: 0.34 }),
+  );
+  pump.rotation.z = Math.PI / 2;
+  pump.position.set(-0.75, 0.48, 1.38);
+  waterGroup.add(pump);
+  tagPart(waterGroup, 'water-prep', pickables);
+  group.add(waterGroup);
+
+  // 3. Cutaway PEM Bipolar Cell Stack
+  const stackGroup = new THREE.Group();
+  const endPlateMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.8, roughness: 0.32 });
+  for (const ex of [-0.95, 0.95]) {
+    const endPlate = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.78, 1.62), endPlateMat);
+    endPlate.position.set(ex, 1.3, 0);
+    stackGroup.add(endPlate);
+  }
+  // Tie rods spanning end plates
+  const rodMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.9, roughness: 0.22 });
+  for (const ry of [0.62, 1.98]) {
+    for (const rz of [-0.66, 0.66]) {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.25, 12), rodMat);
+      rod.rotation.z = Math.PI / 2;
+      rod.position.set(0, ry, rz);
+      stackGroup.add(rod);
+    }
+  }
+  // Internal bipolar cells glowing subtly with current density
+  const cellMats: THREE.MeshStandardMaterial[] = [];
+  const plateCount = 12;
+  for (let i = 0; i < plateCount; i++) {
+    const cx = -0.77 + (i / (plateCount - 1)) * 1.54;
+    const isMembrane = i % 2 === 1;
+    const cMat = new THREE.MeshStandardMaterial({
+      color: isMembrane ? '#0d9488' : '#cbd5e1',
+      metalness: isMembrane ? 0.25 : 0.82,
+      roughness: isMembrane ? 0.4 : 0.26,
+      emissive: isMembrane ? '#0d9488' : '#000000',
+      emissiveIntensity: isMembrane ? 0.25 : 0,
+    });
+    if (isMembrane) cellMats.push(cMat);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.48, 1.28), cMat);
+    plate.position.set(cx, 1.3, 0);
+    if (isMembrane) plate.userData.preserveEmissive = true;
+    stackGroup.add(plate);
+  }
+  // Translucent protective shroud (opens during Cutaway)
+  const shroudMat = new THREE.MeshPhysicalMaterial({
+    color: '#e2e8f0',
+    roughness: 0.25,
+    metalness: 0.12,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+  });
+  const shroud = new THREE.Mesh(new THREE.BoxGeometry(1.74, 1.66, 1.48), shroudMat);
+  shroud.position.set(0, 1.3, 0);
+  shroud.userData.noHighlight = true;
+  stackGroup.add(shroud);
+  // Stack steel base cradle
+  const cradle = new THREE.Mesh(
+    new THREE.BoxGeometry(2.3, 0.3, 1.75),
+    new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.65, roughness: 0.4 }),
+  );
+  cradle.position.set(0, 0.31, 0);
+  stackGroup.add(cradle);
+  tagPart(stackGroup, 'pem-stack', pickables);
+  group.add(stackGroup);
+
+  // 4. H2 / O2 Phase Separators & Pressurized H2 Buffer Tank
+  const sepGroup = new THREE.Group();
+  const h2Sep = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.36, 0.36, 1.75, 22),
+    new THREE.MeshStandardMaterial({ color: '#0d9488', metalness: 0.65, roughness: 0.3 }),
+  );
+  h2Sep.position.set(2.25, 1.18, 0.52);
+  sepGroup.add(h2Sep);
+  const o2Sep = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.32, 1.45, 22),
+    new THREE.MeshStandardMaterial({ color: '#2563eb', metalness: 0.65, roughness: 0.3 }),
+  );
+  o2Sep.position.set(2.25, 1.03, -0.62);
+  sepGroup.add(o2Sep);
+  // Pressurized horizontal H2 buffer vessel
+  const bufferMat = new THREE.MeshPhysicalMaterial({ color: '#f1f5f9', roughness: 0.28, metalness: 0.35, clearcoat: 0.5 });
+  const h2Tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.46, 1.35, 10, 22), bufferMat);
+  h2Tank.position.set(3.45, 1.35, 0.25);
+  sepGroup.add(h2Tank);
+  const tankBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.48, 0.48, 0.18, 22),
+    new THREE.MeshStandardMaterial({ color: '#0d9488', roughness: 0.35 }),
+  );
+  tankBand.position.set(3.45, 1.35, 0.25);
+  sepGroup.add(tankBand);
+  tagPart(sepGroup, 'gas-sep', pickables);
+  group.add(sepGroup);
+
+  // Piping curves & animated H2O / H2 / O2 flow spheres
+  const h2oCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.55, 0.55, 1.38),
+    new THREE.Vector3(-0.35, 0.52, 1.2),
+    new THREE.Vector3(-0.35, 0.9, 0.65),
+  ]);
+  const h2Curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.95, 1.68, 0.35),
+    new THREE.Vector3(1.65, 1.85, 0.52),
+    new THREE.Vector3(2.25, 1.98, 0.52),
+    new THREE.Vector3(3.45, 1.92, 0.25),
+  ]);
+  const o2Curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.95, 1.55, -0.35),
+    new THREE.Vector3(1.65, 1.62, -0.62),
+    new THREE.Vector3(2.25, 1.72, -0.62),
+  ]);
+
+  const pipeMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.8, roughness: 0.28 });
+  for (const c of [h2oCurve, h2Curve, o2Curve]) {
+    const p = new THREE.Mesh(new THREE.TubeGeometry(c, 24, 0.055, 10, false), pipeMat);
+    p.userData.noHighlight = true;
+    group.add(p);
+  }
+
+  const flowItems: { mesh: THREE.Mesh; curve: THREE.CatmullRomCurve3; offset: number; baseSpeed: number }[] = [];
+  const mkDots = (curve: THREE.CatmullRomCurve3, color: string, count: number, baseSpeed: number) => {
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), new THREE.MeshBasicMaterial({ color }));
+      m.userData.noHighlight = true;
+      group.add(m);
+      flowItems.push({ mesh: m, curve, offset: i / count, baseSpeed });
+    }
+  };
+  mkDots(h2oCurve, '#0ea5e9', 4, 0.45);
+  mkDots(h2Curve, '#14b8a6', 5, 0.6);
+  mkDots(o2Curve, '#3b82f6', 4, 0.5);
+
+  const setHighlight = makeHighlightHelper(group);
+
+  return {
+    group,
+    defaultCameraPos: [6.8, 4.4, 8.6],
+    defaultTarget: [0.1, 1.2, 0.1],
+    pickables,
+    setHighlight,
+    update: (signals, elapsedSec, dt, cutaway, showFlows) => {
+      const curNorm = THREE.MathUtils.clamp(signals.currentNorm ?? 0.6, 0, 1);
+      const h2Norm = THREE.MathUtils.clamp(signals.h2FlowNorm ?? 0.5, 0.05, 1);
+      const starve = (signals.starve ?? 0) > 0.5;
+      const aged = (signals.aged ?? 0) > 0.5;
+
+      // Stack glow intensifies with current density, shifts amber/red on faults
+      _color.set(starve ? '#dc2626' : aged ? '#d97706' : '#0d9488');
+      for (const cm of cellMats) {
+        cm.color.lerp(_color, Math.min(1, dt * 5));
+        cm.emissive.copy(cm.color);
+        cm.emissiveIntensity = starve ? 0.65 + 0.35 * Math.sin(elapsedSec * 8) : 0.18 + curNorm * 0.62;
+      }
+
+      rectLedMat.color.set(starve ? '#dc2626' : aged ? '#d97706' : '#38bdf8');
+      rectLedMat.emissive.copy(rectLedMat.color);
+
+      shroudMat.opacity = THREE.MathUtils.damp(shroudMat.opacity, cutaway ? 0.1 : 0.55, 6, dt);
+
+      const speedMult = starve ? 0.25 : 0.45 + h2Norm * 1.1;
+      for (const fi of flowItems) {
+        fi.mesh.visible = showFlows;
+        if (showFlows) {
+          const u = (fi.offset + elapsedSec * fi.baseSpeed * speedMult) % 1;
+          fi.curve.getPointAt(u, fi.mesh.position);
+        }
+      }
+    },
+  };
+}
+
+// =========================================================================
+// 8. STEAM RANKINE POWER PLANT (Boiler + HP/LP Turbine + Cooling Tower)
+// =========================================================================
+function buildSteamPlant(tex: ProceduralTextureSet): SceneHandle {
+  const group = new THREE.Group();
+  const pickables: THREE.Object3D[] = [];
+  addContactShadow(group, tex.contactShadow, 12.2, 6.2);
+
+  const concMat = new THREE.MeshStandardMaterial({ map: tex.concrete, roughness: 0.9 });
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.18, 4.6), concMat);
+  pad.position.y = 0.09;
+  pad.userData.noHighlight = true;
+  group.add(pad);
+
+  // 1. Steam Generator / Boiler (shows supercritical glow when P > 220.64 bar)
+  const boilerGroup = new THREE.Group();
+  const boilerShellMat = new THREE.MeshStandardMaterial({
+    color: '#334155',
+    metalness: 0.55,
+    roughness: 0.45,
+    transparent: true,
+    opacity: 1,
+  });
+  const boilerBody = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3.6, 2.3), boilerShellMat);
+  boilerBody.position.set(-3.2, 1.98, 0);
+  boilerGroup.add(boilerBody);
+  // Furnace glow core (visible through cutaway or window)
+  const furnaceMat = new THREE.MeshStandardMaterial({
+    color: '#f97316',
+    emissive: '#ea580c',
+    emissiveIntensity: 0.8,
+  });
+  const furnaceCore = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.8, 1.5), furnaceMat);
+  furnaceCore.position.set(-3.2, 1.55, 0);
+  furnaceCore.userData.preserveEmissive = true;
+  boilerGroup.add(furnaceCore);
+  // Front inspection band
+  const boilerWindow = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.55, 0.08), furnaceMat);
+  boilerWindow.position.set(-3.2, 1.45, 1.15);
+  boilerWindow.userData.preserveEmissive = true;
+  boilerGroup.add(boilerWindow);
+  // Steam drum on top (hidden/muted visually when supercritical once-through)
+  const steamDrum = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.42, 0.42, 2.2, 20),
+    new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.28 }),
+  );
+  steamDrum.rotation.z = Math.PI / 2;
+  steamDrum.position.set(-3.2, 3.95, 0);
+  boilerGroup.add(steamDrum);
+  // Flue exhaust stack
+  const stack = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.44, 2.8, 18),
+    new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.55 }),
+  );
+  stack.position.set(-4.35, 3.1, -0.85);
+  boilerGroup.add(stack);
+  tagPart(boilerGroup, 'boiler', pickables);
+  group.add(boilerGroup);
+
+  // 2. Multi-Stage Steam Turbine & Synchronous Generator
+  const turbGroup = new THREE.Group();
+  const turbPedestal = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.85, 2.2), concMat);
+  turbPedestal.position.set(0.25, 0.6, 0);
+  turbGroup.add(turbPedestal);
+
+  const turbShellMat = new THREE.MeshPhysicalMaterial({
+    color: '#e2e8f0',
+    roughness: 0.3,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const hpShell = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, 1.05, 24), turbShellMat);
+  hpShell.rotation.z = Math.PI / 2;
+  hpShell.position.set(-0.65, 1.48, 0);
+  turbGroup.add(hpShell);
+  const lpShell = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.84, 1.25, 24), turbShellMat);
+  lpShell.rotation.z = Math.PI / 2;
+  lpShell.position.set(0.58, 1.48, 0);
+  turbGroup.add(lpShell);
+
+  // Spinning rotor shaft & staged blade discs (revealed in Cutaway!)
+  const rotorPivot = new THREE.Group();
+  rotorPivot.position.set(-0.05, 1.48, 0);
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 3.05, 16),
+    new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.92, roughness: 0.18 }),
+  );
+  shaft.rotation.z = Math.PI / 2;
+  rotorPivot.add(shaft);
+  const bladeDiscMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.88, roughness: 0.22 });
+  for (const [dx, r] of [[-0.9, 0.36], [-0.55, 0.42], [0.15, 0.54], [0.6, 0.66], [1.0, 0.72]] as [number, number][]) {
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.08, 16), bladeDiscMat);
+    disc.rotation.z = Math.PI / 2;
+    disc.position.x = dx;
+    rotorPivot.add(disc);
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, r * 1.95, 0.08), bladeDiscMat);
+    fin.position.x = dx;
+    rotorPivot.add(fin);
+  }
+  turbGroup.add(rotorPivot);
+
+  // Copper synchronous generator housing at end of shaft
+  const genBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.52, 0.52, 0.85, 22),
+    new THREE.MeshStandardMaterial({ color: '#1d4ed8', metalness: 0.5, roughness: 0.34 }),
+  );
+  genBody.rotation.z = Math.PI / 2;
+  genBody.position.set(1.62, 1.48, 0);
+  turbGroup.add(genBody);
+  tagPart(turbGroup, 'steam-turbine', pickables);
+  group.add(turbGroup);
+
+  // 3. Condenser & Hyperbolic Cooling Tower (LatheGeometry)
+  const towerGroup = new THREE.Group();
+  const condenser = new THREE.Mesh(
+    new THREE.BoxGeometry(1.4, 0.92, 1.65),
+    new THREE.MeshStandardMaterial({ color: '#0284c7', metalness: 0.45, roughness: 0.38 }),
+  );
+  condenser.position.set(2.5, 0.64, 0);
+  towerGroup.add(condenser);
+
+  const hyperPts: THREE.Vector2[] = [];
+  for (let i = 0; i <= 18; i++) {
+    const t = i / 18; // 0 bottom -> 1 top
+    const y = t * 4.2;
+    const r = 0.95 + Math.pow(t - 0.72, 2) * 1.45;
+    hyperPts.push(new THREE.Vector2(r, y));
+  }
+  const towerMat = new THREE.MeshStandardMaterial({
+    color: '#e2e8f0',
+    roughness: 0.84,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  const coolingTower = new THREE.Mesh(new THREE.LatheGeometry(hyperPts, 32), towerMat);
+  coolingTower.position.set(3.85, 0.25, 0);
+  towerGroup.add(coolingTower);
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(1.06, 0.06, 8, 32),
+    new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.5 }),
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.position.set(3.85, 4.45, 0);
+  towerGroup.add(rim);
+  tagPart(towerGroup, 'cooling-tower', pickables);
+  group.add(towerGroup);
+
+  // Closed Rankine Steam -> Condensate Loop piping
+  const steamLoop = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(-2.0, 3.25, 0),
+      new THREE.Vector3(-1.1, 3.25, 0),
+      new THREE.Vector3(-0.7, 2.05, 0),
+      new THREE.Vector3(0.6, 2.15, 0),
+      new THREE.Vector3(2.2, 1.05, 0.7),
+      new THREE.Vector3(2.2, 0.45, 1.25),
+      new THREE.Vector3(-2.0, 0.45, 1.25),
+    ],
+    true,
+  );
+  const loopPipe = new THREE.Mesh(
+    new THREE.TubeGeometry(steamLoop, 48, 0.085, 12, true),
+    new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.78, roughness: 0.28 }),
+  );
+  loopPipe.userData.noHighlight = true;
+  group.add(loopPipe);
+
+  const flowDots: THREE.Mesh[] = [];
+  for (let i = 0; i < 12; i++) {
+    const sp = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 10), new THREE.MeshBasicMaterial({ color: '#ef4444' }));
+    sp.userData.noHighlight = true;
+    group.add(sp);
+    flowDots.push(sp);
+  }
+
+  // Subtle rising steam plume spheres above cooling tower
+  const plumeSpheres: THREE.Mesh[] = [];
+  const plumeMat = new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.45, depthWrite: false });
+  for (let i = 0; i < 5; i++) {
+    const pl = new THREE.Mesh(new THREE.SphereGeometry(0.42 + i * 0.14, 14, 12), plumeMat);
+    pl.userData.noHighlight = true;
+    group.add(pl);
+    plumeSpheres.push(pl);
+  }
+
+  const setHighlight = makeHighlightHelper(group);
+
+  return {
+    group,
+    defaultCameraPos: [8.4, 5.6, 10.6],
+    defaultTarget: [0.3, 1.8, 0],
+    pickables,
+    setHighlight,
+    update: (signals, elapsedSec, dt, cutaway, showFlows) => {
+      rotorPivot.rotation.x = signals.rotorAngle ?? 0;
+
+      const superCrit = (signals.supercritical ?? 0) > 0.5;
+      const fouled = (signals.fouled ?? 0) > 0.5;
+      const tempNorm = THREE.MathUtils.clamp(signals.tempNorm ?? 0.5, 0, 1);
+
+      steamDrum.visible = !superCrit;
+      furnaceMat.color.set(superCrit ? '#fbbf24' : '#f97316');
+      furnaceMat.emissive.set(superCrit ? '#f59e0b' : '#ea580c');
+      furnaceMat.emissiveIntensity = 0.45 + tempNorm * 0.85;
+
+      boilerShellMat.opacity = THREE.MathUtils.damp(boilerShellMat.opacity, cutaway ? 0.24 : 1.0, 6, dt);
+      boilerShellMat.depthWrite = !cutaway;
+      turbShellMat.opacity = THREE.MathUtils.damp(turbShellMat.opacity, cutaway ? 0.2 : 0.9, 6, dt);
+      turbShellMat.depthWrite = !cutaway;
+
+      const flowSpeed = 0.22 + (signals.flowSpeed ?? 0.5) * 0.45;
+      for (let i = 0; i < flowDots.length; i++) {
+        const sp = flowDots[i];
+        sp.visible = showFlows;
+        if (showFlows) {
+          const u = (elapsedSec * flowSpeed + i / flowDots.length) % 1;
+          steamLoop.getPointAt(u, sp.position);
+          const isHot = u < 0.52;
+          (sp.material as THREE.MeshBasicMaterial).color.set(isHot ? (superCrit ? '#f59e0b' : '#ef4444') : '#0ea5e9');
+        }
+      }
+
+      plumeMat.color.set(fouled ? '#fde68a' : '#f8fafc');
+      for (let i = 0; i < plumeSpheres.length; i++) {
+        const pl = plumeSpheres[i];
+        pl.visible = showFlows;
+        if (showFlows) {
+          const u = (elapsedSec * 0.28 + i / plumeSpheres.length) % 1;
+          pl.position.set(3.85 + Math.sin(elapsedSec + i) * 0.18, 4.6 + u * 2.2, Math.cos(elapsedSec * 0.7 + i) * 0.14);
+          pl.scale.setScalar(0.65 + u * 0.9);
+        }
+      }
+    },
+  };
+}
+
+// =========================================================================
+// 9. PEM FUEL CELL (Type IV H2 Tanks + Cutaway Stack + Liquid Radiator)
+// =========================================================================
+function buildFuelCell(tex: ProceduralTextureSet): SceneHandle {
+  const group = new THREE.Group();
+  const pickables: THREE.Object3D[] = [];
+  addContactShadow(group, tex.contactShadow, 9.8, 4.8);
+
+  const skid = new THREE.Mesh(
+    new THREE.BoxGeometry(8.2, 0.18, 3.3),
+    new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.55, metalness: 0.5 }),
+  );
+  skid.position.y = 0.09;
+  skid.userData.noHighlight = true;
+  group.add(skid);
+
+  // 1. Composite Type IV Hydrogen Cylinder Bank
+  const tankGroup = new THREE.Group();
+  const carbonMat = new THREE.MeshPhysicalMaterial({ color: '#1e293b', roughness: 0.34, metalness: 0.25, clearcoat: 0.4 });
+  const tealBandMat = new THREE.MeshStandardMaterial({ color: '#0d9488', roughness: 0.35 });
+  for (const tz of [-0.62, 0.0, 0.62]) {
+    const cyl = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 1.55, 10, 20), carbonMat);
+    cyl.position.set(-2.85, 1.25, tz);
+    tankGroup.add(cyl);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.295, 0.295, 0.16, 20), tealBandMat);
+    band.position.set(-2.85, 1.48, tz);
+    tankGroup.add(band);
+  }
+  const manifold = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.18, 1.55),
+    new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.24 }),
+  );
+  manifold.position.set(-2.85, 2.38, 0);
+  tankGroup.add(manifold);
+  tagPart(tankGroup, 'h2-tanks', pickables);
+  group.add(tankGroup);
+
+  // 2. Cutaway PEM Fuel Cell Stack
+  const stackGroup = new THREE.Group();
+  const cradle = new THREE.Mesh(
+    new THREE.BoxGeometry(2.5, 0.32, 1.75),
+    new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.72, roughness: 0.35 }),
+  );
+  cradle.position.set(0, 0.34, 0);
+  stackGroup.add(cradle);
+
+  const endMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.78, roughness: 0.3 });
+  for (const ex of [-1.06, 1.06]) {
+    const ep = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.72, 1.52), endMat);
+    ep.position.set(ex, 1.32, 0);
+    stackGroup.add(ep);
+  }
+
+  const membraneMats: THREE.MeshStandardMaterial[] = [];
+  for (let i = 0; i < 14; i++) {
+    const x = -0.84 + (i / 13) * 1.68;
+    const isCell = i % 2 === 0;
+    const mat = new THREE.MeshStandardMaterial({
+      color: isCell ? '#1d4ed8' : '#cbd5e1',
+      metalness: isCell ? 0.3 : 0.85,
+      roughness: isCell ? 0.38 : 0.22,
+      emissive: isCell ? '#1d4ed8' : '#000000',
+      emissiveIntensity: isCell ? 0.25 : 0,
+    });
+    if (isCell) membraneMats.push(mat);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.44, 1.24), mat);
+    plate.position.set(x, 1.32, 0);
+    if (isCell) plate.userData.preserveEmissive = true;
+    stackGroup.add(plate);
+  }
+
+  const stackShroudMat = new THREE.MeshPhysicalMaterial({
+    color: '#e2e8f0',
+    roughness: 0.26,
+    metalness: 0.14,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+  const stackShroud = new THREE.Mesh(new THREE.BoxGeometry(1.94, 1.6, 1.42), stackShroudMat);
+  stackShroud.position.set(0, 1.32, 0);
+  stackShroud.userData.noHighlight = true;
+  stackGroup.add(stackShroud);
+  tagPart(stackGroup, 'fc-stack', pickables);
+  group.add(stackGroup);
+
+  // 3. Liquid Radiator & Cooling Fan Skid
+  const radGroup = new THREE.Group();
+  const radBody = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 1.85, 1.85),
+    new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.72, roughness: 0.35 }),
+  );
+  radBody.position.set(2.75, 1.12, 0);
+  radGroup.add(radBody);
+  const fanPivot = new THREE.Group();
+  fanPivot.position.set(3.38, 1.18, 0);
+  for (let i = 0; i < 6; i++) {
+    const bl = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.56, 0.16),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4 }),
+    );
+    bl.position.y = 0.32;
+    const sp = new THREE.Group();
+    sp.rotation.x = (i / 6) * Math.PI * 2;
+    sp.add(bl);
+    fanPivot.add(sp);
+  }
+  radGroup.add(fanPivot);
+  tagPart(radGroup, 'radiator', pickables);
+  group.add(radGroup);
+
+  // H2 Supply & Coolant Rejection Piping
+  const h2Curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-2.85, 2.38, 0),
+    new THREE.Vector3(-1.85, 2.38, 0),
+    new THREE.Vector3(-1.05, 1.72, 0),
+  ]);
+  const heatCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(1.05, 1.62, 0.45),
+    new THREE.Vector3(1.85, 1.62, 0.45),
+    new THREE.Vector3(2.2, 1.48, 0.45),
+  ]);
+  const retCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(2.2, 0.85, -0.45),
+    new THREE.Vector3(1.65, 0.85, -0.45),
+    new THREE.Vector3(1.05, 0.85, -0.45),
+  ]);
+
+  const pipeMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.82, roughness: 0.25 });
+  for (const c of [h2Curve, heatCurve, retCurve]) {
+    const pipe = new THREE.Mesh(new THREE.TubeGeometry(c, 24, 0.055, 10, false), pipeMat);
+    pipe.userData.noHighlight = true;
+    group.add(pipe);
+  }
+
+  const flowItems: { mesh: THREE.Mesh; curve: THREE.CatmullRomCurve3; offset: number }[] = [];
+  const mkFlow = (curve: THREE.CatmullRomCurve3, color: string, count: number) => {
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), new THREE.MeshBasicMaterial({ color }));
+      m.userData.noHighlight = true;
+      group.add(m);
+      flowItems.push({ mesh: m, curve, offset: i / count });
+    }
+  };
+  mkFlow(h2Curve, '#14b8a6', 4);
+  mkFlow(heatCurve, '#ef4444', 4);
+  mkFlow(retCurve, '#38bdf8', 3);
+
+  const setHighlight = makeHighlightHelper(group);
+
+  return {
+    group,
+    defaultCameraPos: [6.4, 4.1, 8.2],
+    defaultTarget: [0, 1.15, 0],
+    pickables,
+    setHighlight,
+    update: (signals, elapsedSec, dt, cutaway, showFlows) => {
+      const curNorm = THREE.MathUtils.clamp(signals.currentNorm ?? 0.5, 0, 1);
+      const flooded = (signals.flooded ?? 0) > 0.5;
+      fanPivot.rotation.x += dt * (2.5 + curNorm * 6.5);
+
+      _color.set(flooded ? '#dc2626' : curNorm > 0.78 ? '#d97706' : '#1d4ed8');
+      for (const mm of membraneMats) {
+        mm.color.lerp(_color, Math.min(1, dt * 5));
+        mm.emissive.copy(mm.color);
+        mm.emissiveIntensity = flooded ? 0.55 + 0.35 * Math.sin(elapsedSec * 9) : 0.2 + curNorm * 0.55;
+      }
+
+      stackShroudMat.opacity = THREE.MathUtils.damp(stackShroudMat.opacity, cutaway ? 0.1 : 0.5, 6, dt);
+
+      const flowSpeed = 0.28 + curNorm * 0.65;
+      for (const fi of flowItems) {
+        fi.mesh.visible = showFlows;
+        if (showFlows) {
+          const u = (fi.offset + elapsedSec * flowSpeed) % 1;
+          fi.curve.getPointAt(u, fi.mesh.position);
+        }
+      }
+    },
+  };
+}
+
 export function buildEnergySystemScene(id: SystemId, tex: ProceduralTextureSet): SceneHandle {
   switch (id) {
     case 'wind':
@@ -1293,5 +1944,11 @@ export function buildEnergySystemScene(id: SystemId, tex: ProceduralTextureSet):
       return buildHydro(tex);
     case 'heat-pump':
       return buildHeatPump(tex);
+    case 'electrolyser':
+      return buildElectrolyser(tex);
+    case 'steam-plant':
+      return buildSteamPlant(tex);
+    case 'fuel-cell':
+      return buildFuelCell(tex);
   }
 }

@@ -43,6 +43,12 @@ export const batteryModule: SystemModule = {
   tagline: '2nd-order Thevenin equivalent circuit model with polarization RC branches, OCV curve, and lumped thermal dynamics.',
   coreModel: '2-RC Thevenin ECM + Arrhenius R(T) + thermal balance',
   referenceTools: 'PyBaMM, Doyle-Fuller-Newman (1993)',
+  ports: [
+    { id: 'dc-term', label: 'HV DC Terminals', type: 'electrical', direction: 'bidirectional', unit: 'kW' },
+    { id: 'cool-loop', label: 'Glycol Cooling Loop', type: 'fluid', direction: 'in', unit: 'W/K' },
+    { id: 'heat-reject', label: 'Joule Heat Rejected', type: 'heat', direction: 'out', unit: 'kW' },
+    { id: 'bms-ctrl', label: 'BMS Protection Limit', type: 'control', direction: 'out', unit: 'V' },
+  ],
   parameters: [
     {
       id: 'capacityKWh',
@@ -200,6 +206,7 @@ export const batteryModule: SystemModule = {
       assumptions: ['Lumped pack-level equivalent circuit', 'No cell-to-cell balancing mismatch', 'Symmetric charge/discharge resistance'],
       validRange: 'SOC ∈ [10%, 95%], C-rate ∈ [−2C, +2C], T ∈ [0, 40] °C',
       references: ['Sulzer et al. (2021), PyBaMM', 'Doyle, Fuller & Newman (1993), J. Electrochem. Soc.'],
+      relatedParamIds: ['capacityKWh', 'cRate', 'initialSocPct', 'r0BaseMohm'],
       focusTarget: [0, 1.3, 0],
     },
     {
@@ -213,6 +220,7 @@ export const batteryModule: SystemModule = {
       assumptions: ['Uniform lumped pack temperature'],
       validRange: 'Operating target 15–35 °C',
       references: ['Plett (2015), Battery Management Systems Vol. I'],
+      relatedParamIds: ['ambientC', 'coolingPowerW'],
       focusTarget: [0, 0.5, 0.6],
     },
     {
@@ -227,6 +235,7 @@ export const batteryModule: SystemModule = {
       assumptions: ['Instantaneous RC cutoff response at limits'],
       validRange: 'V_cell ∈ [2.8, 4.25] V',
       references: ['Chen & Rincon-Mora (2006), IEEE Trans. Energy Convers.'],
+      relatedParamIds: ['cRate', 'r0BaseMohm', 'initialSocPct'],
       focusTarget: [2.2, 1.35, 0],
     },
   ],

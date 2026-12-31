@@ -43,7 +43,7 @@ export function LibraryView({ activeSystemId, onOpenSystem }: LibraryViewProps) 
         <section className="mt-8">
           <div className="mb-4 flex items-baseline justify-between border-b border-slate-200 pb-2">
             <h2 className="text-sm font-semibold text-slate-900">Interactive 3D Models</h2>
-            <span className="text-xs text-slate-500">6 live systems · Phases 1 & 2</span>
+            <span className="text-xs text-slate-500">{SYSTEM_LIST.length} live systems · Phases 1–3</span>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">

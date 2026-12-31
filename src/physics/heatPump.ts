@@ -57,6 +57,12 @@ export const heatPumpModule: SystemModule = {
   tagline: 'Air-to-water heat pump comparing real coefficient of performance (COP) against the Carnot thermodynamic ceiling.',
   coreModel: 'Second-law Lorenz/Carnot COP + pinch approach + energy balance',
   referenceTools: 'CoolProp, TESPy',
+  ports: [
+    { id: 'amb-heat', label: 'Outdoor Air Source', type: 'heat', direction: 'in', unit: 'kW' },
+    { id: 'elec-in', label: 'Compressor Power', type: 'electrical', direction: 'in', unit: 'kW' },
+    { id: 'hydronic-out', label: 'Hydronic Heat Supply', type: 'heat', direction: 'out', unit: 'kW' },
+    { id: 'refrig-loop', label: 'R32 / R290 Loop', type: 'fluid', direction: 'bidirectional', unit: 'g/s' },
+  ],
   parameters: [
     {
       id: 'tAmbientC',
@@ -189,6 +195,7 @@ export const heatPumpModule: SystemModule = {
       assumptions: ['Uniform outdoor airflow; frost derate applied below 2 °C'],
       validRange: 'T_amb ∈ [−15, 22] °C',
       references: ['Bell et al. (2014), CoolProp'],
+      relatedParamIds: ['tAmbientC', 'pinchDeltaK'],
       focusTarget: [-2.6, 1.3, 0],
     },
     {
@@ -203,6 +210,7 @@ export const heatPumpModule: SystemModule = {
       assumptions: ['Temperatures converted strictly to Kelvin internally'],
       validRange: 'η_II ∈ [38%, 58%]',
       references: ['Witte et al. (2020), TESPy'],
+      relatedParamIds: ['compressorKW', 'secondLawEffPct'],
       focusTarget: [0, 0.9, 0.6],
     },
     {
@@ -216,6 +224,7 @@ export const heatPumpModule: SystemModule = {
       assumptions: ['Zero jacket losses from insulated plate exchanger'],
       validRange: 'Supply T_sup ∈ [30, 65] °C',
       references: ['EN 14511 Air-to-Water Test Standard'],
+      relatedParamIds: ['tSupplyC', 'pinchDeltaK'],
       focusTarget: [2.6, 1.3, 0],
     },
     {
@@ -229,6 +238,7 @@ export const heatPumpModule: SystemModule = {
       assumptions: ['Adiabatic pressure reduction; no shaft work'],
       validRange: 'Maintains stable evaporator superheat',
       references: ['Moran & Shapiro, Fundamentals of Engineering Thermodynamics'],
+      relatedParamIds: ['pinchDeltaK', 'tAmbientC', 'tSupplyC'],
       focusTarget: [0, 1.85, -0.4],
     },
   ],

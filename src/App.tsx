@@ -432,7 +432,7 @@ export default function App() {
 
               {/* Top-left unboxed system readout + quick switcher */}
               <div className="pointer-events-none absolute top-4 left-4 right-4 z-10 flex flex-wrap items-start justify-between gap-3">
-                <div className="pointer-events-auto max-w-md rounded-md border border-slate-200/90 bg-white/92 px-3.5 py-2.5 shadow-sm">
+                <div className="pointer-events-auto max-w-lg rounded-md border border-slate-200/90 bg-white/92 px-3.5 py-2.5 shadow-sm">
                   <div className="text-[11px] text-slate-500">
                     <span>{activeModule.family}</span>
                     <span aria-hidden="true"> · </span>

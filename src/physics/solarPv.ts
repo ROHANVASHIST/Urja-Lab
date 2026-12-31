@@ -190,6 +190,12 @@ export const solarPvModule: SystemModule = {
   tagline: 'Single-diode 5-parameter photovoltaic array with NOCT cell thermal model and inverter clipping.',
   coreModel: 'Single-diode 5-parameter + NOCT cell temp + inverter curve',
   referenceTools: 'pvlib, PySAM, De Soto et al. (2006)',
+  ports: [
+    { id: 'solar-in', label: 'POA Solar Irradiance', type: 'heat', direction: 'in', unit: 'W/m²' },
+    { id: 'dc-bus', label: 'String DC Bus', type: 'electrical', direction: 'out', unit: 'kW' },
+    { id: 'mppt-ctrl', label: 'MPPT & Clip Control', type: 'control', direction: 'in', unit: 'kW' },
+    { id: 'ac-out', label: 'Grid-Tied AC Export', type: 'electrical', direction: 'out', unit: 'kW' },
+  ],
   parameters: [
     {
       id: 'ghi',
@@ -398,6 +404,7 @@ export const solarPvModule: SystemModule = {
       assumptions: ['Uniform irradiance across all modules in array', 'Constant series and shunt resistance', 'Isotropic diffuse sky'],
       validRange: 'G ∈ [50, 1100] W/m²; T_amb ∈ [−10, 45] °C',
       references: ['De Soto, Klein & Beckman (2006), Solar Energy 80(1)', 'Holmgren et al. (2018), pvlib-python'],
+      relatedParamIds: ['ghi', 'ambientC', 'noctC', 'soilingPct', 'moduleCount'],
       focusTarget: [0, 1.5, 0],
     },
     {
@@ -411,6 +418,7 @@ export const solarPvModule: SystemModule = {
       assumptions: ['South-facing fixed azimuth (0° azimuth error)'],
       validRange: 'Tilt θ_t ∈ [0°, 60°]',
       references: ['Duffie & Beckman (2013), Solar Engineering of Thermal Processes'],
+      relatedParamIds: ['tiltDeg', 'sunElevDeg'],
       focusTarget: [0, 0.8, -0.5],
     },
     {
@@ -424,6 +432,7 @@ export const solarPvModule: SystemModule = {
       assumptions: ['Zero mismatch loss across identical strings'],
       validRange: 'System voltage within MPPT window',
       references: ['IEC 62548 Photovoltaic Arrays Design'],
+      relatedParamIds: ['moduleCount', 'soilingPct'],
       focusTarget: [2.8, 0.9, -1.6],
     },
     {
@@ -438,6 +447,7 @@ export const solarPvModule: SystemModule = {
       assumptions: ['Constant weighted efficiency η_inv (no low-load drop below 5%)'],
       validRange: 'Clipping occurs whenever η_inv · P_DC > P_inv',
       references: ['PySAM / NREL System Advisor Model'],
+      relatedParamIds: ['inverterCapKW', 'inverterEffPct'],
       focusTarget: [3.9, 1.2, -1.6],
     },
   ],

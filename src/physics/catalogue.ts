@@ -1,8 +1,11 @@
 import { batteryModule } from './battery';
+import { electrolyserModule } from './electrolyser';
+import { fuelCellModule } from './fuelCell';
 import { heatPumpModule } from './heatPump';
 import { hydroModule } from './hydro';
 import { microgridModule } from './microgrid';
 import { solarPvModule } from './solarPv';
+import { steamPlantModule } from './steamPlant';
 import { CatalogEntry, SystemId, SystemModule } from './types';
 import { windModule } from './wind';
 
@@ -13,6 +16,9 @@ export const SYSTEM_MODULES: Record<SystemId, SystemModule> = {
   microgrid: microgridModule,
   hydro: hydroModule,
   'heat-pump': heatPumpModule,
+  electrolyser: electrolyserModule,
+  'steam-plant': steamPlantModule,
+  'fuel-cell': fuelCellModule,
 };
 
 export const SYSTEM_LIST: SystemModule[] = [
@@ -22,6 +28,9 @@ export const SYSTEM_LIST: SystemModule[] = [
   microgridModule,
   hydroModule,
   heatPumpModule,
+  steamPlantModule,
+  electrolyserModule,
+  fuelCellModule,
 ];
 
 /**
@@ -41,7 +50,7 @@ export const FULL_CATALOGUE: CatalogEntry[] = [
   { name: 'Biomass and biogas', family: 'Renewable generation', coreModel: 'Combustion balance, digestion kinetics', referenceTools: 'ADM1', phase: 4 },
 
   // Thermal and nuclear
-  { name: 'Coal, biomass or waste steam plant', family: 'Thermal and nuclear', coreModel: 'Rankine cycle', referenceTools: 'CoolProp, TESPy, ThermoPower', phase: 2 },
+  { name: 'Coal, biomass or waste steam plant', family: 'Thermal and nuclear', coreModel: 'Rankine cycle', referenceTools: 'CoolProp, TESPy, ThermoPower', phase: 2, systemId: 'steam-plant' },
   { name: 'Gas turbine & combined cycle', family: 'Thermal and nuclear', coreModel: 'Brayton cycle with component maps', referenceTools: 'Cantera, ThermoSysPro', phase: 3 },
   { name: 'Diesel and petrol engines', family: 'Thermal and nuclear', coreModel: 'Otto, Diesel cycles', referenceTools: 'Cantera', phase: 3 },
   { name: 'Combined heat & power / ORC', family: 'Thermal and nuclear', coreModel: 'Energy and exergy balance', referenceTools: 'TESPy', phase: 3 },
@@ -54,8 +63,8 @@ export const FULL_CATALOGUE: CatalogEntry[] = [
   { name: 'Flywheel', family: 'Storage and fuels', coreModel: 'E = ½Jω², friction losses', referenceTools: 'Mechanics', phase: 2 },
   { name: 'Supercapacitor', family: 'Storage and fuels', coreModel: 'RC network', referenceTools: 'Literature', phase: 3 },
   { name: 'Molten salt & PCM heat store', family: 'Storage and fuels', coreModel: 'Stratified tank, enthalpy method', referenceTools: 'Modelica libraries', phase: 3 },
-  { name: 'Electrolysers', family: 'Storage and fuels', coreModel: 'Polarisation curve, Faraday’s law', referenceTools: 'NLR electrolysis datasets', phase: 3 },
-  { name: 'Fuel cells', family: 'Storage and fuels', coreModel: 'Polarisation and heat balance', referenceTools: 'Cantera, literature', phase: 3 },
+  { name: 'Electrolysers', family: 'Storage and fuels', coreModel: 'Polarisation curve, Faraday’s law', referenceTools: 'NLR electrolysis datasets', phase: 3, systemId: 'electrolyser' },
+  { name: 'Fuel cells', family: 'Storage and fuels', coreModel: 'Polarisation and heat balance', referenceTools: 'Larminie & Dicks, Cantera', phase: 3, systemId: 'fuel-cell' },
   { name: 'Flow batteries', family: 'Storage and fuels', coreModel: 'Nernst equation, pumping losses', referenceTools: 'Literature', phase: 4 },
   { name: 'Hydrogen, ammonia & synfuels', family: 'Storage and fuels', coreModel: 'Mass and energy balance', referenceTools: 'H2Integrate, ThermoSysPro', phase: 4 },
 

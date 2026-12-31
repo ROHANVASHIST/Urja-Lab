@@ -17,6 +17,12 @@ export const microgridModule: SystemModule = {
   tagline: 'Coupled Wind + Solar PV + Li-Ion Battery + Load + Grid Tie with droop frequency response and exact bus balance.',
   coreModel: 'DC/AC bus dispatch + SOC integration + swing-droop frequency',
   referenceTools: 'pandapower, PyPSA',
+  ports: [
+    { id: 'pv-bus', label: 'PV Feeder Injection', type: 'electrical', direction: 'in', unit: 'kW' },
+    { id: 'wind-bus', label: 'Wind Feeder Injection', type: 'electrical', direction: 'in', unit: 'kW' },
+    { id: 'pcc-tie', label: 'Utility PCC Tie Line', type: 'electrical', direction: 'bidirectional', unit: 'kW' },
+    { id: 'droop-ctrl', label: 'Droop Freq. Controller', type: 'control', direction: 'out', unit: 'Hz' },
+  ],
   parameters: [
     {
       id: 'loadKW',
@@ -207,6 +213,7 @@ export const microgridModule: SystemModule = {
       assumptions: ['Rated at 11 m/s; cut-in 3 m/s; cut-out 25 m/s'],
       validRange: 'v ∈ [0, 22] m/s',
       references: ['Jonkman et al. (2009), NREL 5 MW scaling'],
+      relatedParamIds: ['windCapKW', 'windSpeed'],
       focusTarget: [-4.0, 2.6, -2.0],
     },
     {
@@ -220,6 +227,7 @@ export const microgridModule: SystemModule = {
       assumptions: ['Lumped 0.86 thermal + inverter derate factor'],
       validRange: 'G ∈ [0, 1050] W/m²',
       references: ['De Soto et al. (2006); pvlib'],
+      relatedParamIds: ['solarCapKW', 'irradiance'],
       focusTarget: [-1.0, 0.9, 2.0],
     },
     {
@@ -234,6 +242,7 @@ export const microgridModule: SystemModule = {
       assumptions: ['Priority self-consumption dispatch before utility export'],
       validRange: 'SOC ∈ [10%, 95%]',
       references: ['Brown, Hörsch & Schlachtberger (2018), PyPSA'],
+      relatedParamIds: ['battEnergyKWh', 'battMaxKW'],
       focusTarget: [2.2, 1.0, -1.6],
     },
     {
@@ -247,6 +256,7 @@ export const microgridModule: SystemModule = {
       assumptions: ['Nominal 50.00 Hz base with linear droop constant'],
       validRange: 'Load 50–1000 kW',
       references: ['pandapower (Thurner et al., 2018)'],
+      relatedParamIds: ['loadKW'],
       focusTarget: [3.2, 1.1, 1.8],
     },
     {
@@ -260,6 +270,7 @@ export const microgridModule: SystemModule = {
       assumptions: ['Bidirectional net metering; unity power factor'],
       validRange: 'Feeder rating 0–800 kW',
       references: ['IEEE 1547-2018 Interconnection Standard'],
+      relatedParamIds: ['gridTieMaxKW'],
       focusTarget: [-3.8, 0.9, 2.2],
     },
   ],

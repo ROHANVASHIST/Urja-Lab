@@ -77,6 +77,12 @@ export const hydroModule: SystemModule = {
   tagline: 'Reservoir, steel penstock with Darcy-Weisbach head loss, Francis turbine hill curve, and Joukowsky water hammer.',
   coreModel: 'P = ρgQHη + Darcy-Weisbach losses + water hammer surge',
   referenceTools: 'Textbook hydraulics, Joukowsky equation',
+  ports: [
+    { id: 'water-in', label: 'Headwater Intake', type: 'fluid', direction: 'in', unit: 'm³/s' },
+    { id: 'gate-ctrl', label: 'Wicket Gate Actuator', type: 'control', direction: 'in', unit: '%' },
+    { id: 'runner-shaft', label: 'Francis Turbine Shaft', type: 'shaft', direction: 'out', unit: 'MW' },
+    { id: 'elec-out', label: 'Grid AC Export', type: 'electrical', direction: 'out', unit: 'MW' },
+  ],
   parameters: [
     {
       id: 'grossHeadM',
@@ -249,6 +255,7 @@ export const hydroModule: SystemModule = {
       assumptions: ['Constant reservoir surface elevation during run'],
       validRange: 'H_g ∈ [30, 220] m',
       references: ['USBR Engineering Monograph No. 20'],
+      relatedParamIds: ['grossHeadM', 'flowM3s'],
       focusTarget: [-3.2, 3.2, -1.0],
     },
     {
@@ -263,6 +270,7 @@ export const hydroModule: SystemModule = {
       assumptions: ['Steady turbulent flow; rigid steel wave speed a = 1050 m/s'],
       validRange: 'Recommended velocity ≤ 7 m/s',
       references: ['White, F. M., Fluid Mechanics (8th ed.)'],
+      relatedParamIds: ['pipeDiameterM', 'pipeLengthM', 'frictionFactor'],
       focusTarget: [0, 1.8, 0],
     },
     {
@@ -276,6 +284,7 @@ export const hydroModule: SystemModule = {
       assumptions: ['Parabolic efficiency approximation around 82% best-efficiency point'],
       validRange: 'Francis medium-head range 30–300 m',
       references: ['IEC 60193 Hydraulic Turbines Testing'],
+      relatedParamIds: ['gateOpenPct', 'genEffPct'],
       focusTarget: [3.1, 1.1, 0],
     },
   ],

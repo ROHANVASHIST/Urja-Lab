@@ -18,18 +18,23 @@ Urja Lab is a browser-based interactive engineering simulator where students, ed
 
 ---
 
-## Implemented Systems (Phases 1 & 2)
+## Implemented Systems (Phases 1–3)
 
 | System | Core Physics Model | Fidelity | Key Benchmarks |
 | :--- | :--- | :--- | :--- |
-| **Wind Turbine** | $C_p(\lambda,\beta)$ curve + pitch regulation + rotor inertia ODE ($J\frac{d\omega}{dt} = T_{\text{aero}} - T_{\text{gen}}$) | L1 / L2 | NREL 5 MW (4.97 MW, 0.6% err), IEA 15 MW (14.91 MW, 0.6% err), Betz ceiling |
+| **Wind Turbine** | $C_p(\lambda,\beta)$ curve + pitch regulation + rotor inertia ODE ($J\frac{d\omega}{dt} = T_{\text{aero}} - T_{\text{gen}}$) + radius-scaled tip speed (80–95 m/s) | L1 / L2 | NREL 5 MW (11.4 m/s, 90 m hub), IEA 15 MW (10.59 m/s, 150 m hub), Betz ceiling |
 | **Solar PV Array** | Single-diode 5-parameter Newton-Raphson solver + NOCT cell thermal model + inverter clipping | L1 | pvlib / De Soto fill factor, IEC 61215 thermal $V_{oc}$ drift |
 | **Lithium-Ion Battery** | 2-RC Thevenin ECM + Arrhenius $R(T)$ + lumped thermal balance | L2 | PyBaMM / Chen2020 1C mid-SOC voltage, cold resistance surge |
 | **Hybrid Microgrid** | Coupled Wind + PV + Battery + Load + Grid Tie bus dispatch + droop frequency response | L1 / L2 | Kirchhoff nodal closure, IEEE 1547 droop response |
 | **Hydroelectric Station** | $P = \rho g Q H \eta$ + Darcy-Weisbach head loss + Joukowsky water hammer surge | L1 / L2 | Analytical $\rho gQH$, IEC 60193 Francis peak efficiency |
 | **Heat Pump** | Vapour compression second-law COP vs Kelvin Carnot ceiling + pinch approach | L1 | EN 14511 A7/W35, TESPy R32 cold lift |
+| **Steam Rankine Power Plant** | Subcritical, supercritical (>220.64 bar), and ultra-supercritical Rankine cycle balance | L1 | CoolProp / TESPy / ThermoPower efficiency regimes |
+| **PEM Electrolyser** | Polarization curve ($V_{\text{rev}} + \eta_{\text{act}} + \eta_{\text{ohm}} + \eta_{\text{conc}}$) + Faraday's law $\text{H}_2$ yield | L1 / L2 | NREL/DOE H2A SEC (48–55 kWh/kg stack), $V_{\text{tn}} = 1.481\text{ V}$ |
+| **PEM Fuel Cell** | Larminie & Dicks polarization curve + Faraday $\text{H}_2$ draw + waste heat balance | L1 / L2 | Larminie & Dicks Fig. 3.4, DOE PEMFC HHV efficiency window |
 
-The **Library** view also displays the complete **Phase 1–5 System Catalogue** planned for future plug-in modules (wind wakes, CSP, geothermal, marine, Rankine/Brayton/Otto cycles, nuclear point kinetics, fusion 0D concept, flow batteries, electrolysers, fuel cells, district heating, transmission grid, and national planning).
+Every live system also declares typed **System Ports** (`electrical`, `fluid`, `heat`, `shaft`, `fuel`, `control`) visible directly in the **Explain** panel for future drag-and-drop builder composition.
+
+The **Library** view displays the complete **Phase 1–5 System Catalogue** planned for future plug-in modules (wind wakes, CSP, geothermal, marine, Brayton/Otto cycles, nuclear point kinetics, fusion 0D concept, flow batteries, district heating, transmission grid, and national planning).
 
 ---
 
@@ -57,7 +62,10 @@ src/
 │   ├── battery.ts                # 2-RC Thevenin Li-ion battery pack
 │   ├── microgrid.ts              # Coupled hybrid microgrid
 │   ├── hydro.ts                  # Reservoir hydro + water hammer
-│   └── heatPump.ts               # Vapour compression heat pump
+│   ├── heatPump.ts               # Vapour compression heat pump
+│   ├── steamPlant.ts             # Subcritical / supercritical / USC Rankine steam plant
+│   ├── electrolyser.ts           # PEM water electrolyser (polarization + Faraday H₂)
+│   └── fuelCell.ts               # PEM fuel cell (Larminie & Dicks polarization)
 └── scene/
     ├── textures.ts               # Procedural PBR CanvasTextures (sRGB + anisotropy)
     ├── builders.ts               # Composite 3D models, cutaway interiors, animated flows
@@ -110,8 +118,8 @@ npm run build    # Production Vite build
 ## Roadmap
 
 - **Phase 1 (Proof)**: Wind, Solar PV, Battery, Explain panel, Web Worker physics, Predict-then-run. *(Done)*
-- **Phase 2 (Connected)**: Microgrid, Hydro, Heat Pump *(Done)*; Steam Rankine, Pumped Hydro, Flywheel.
-- **Phase 3 (Breadth)**: Drag-and-drop typed-port builder, wind wakes, gas cycles, electrolysers, fuel cells, geothermal, IEEE transmission grid.
+- **Phase 2 (Connected)**: Microgrid, Hydro, Heat Pump, Steam Rankine *(Done)*; Pumped Hydro, Flywheel.
+- **Phase 3 (Breadth)**: PEM Electrolyser, PEM Fuel Cell *(Done)*; drag-and-drop typed-port builder, wind wakes, gas cycles, geothermal, IEEE transmission grid.
 - **Phase 4 (Advanced)**: Tidal/wave marine, nuclear point kinetics (textbook level), flow batteries, district heating, hydrogen/ammonia chains.
 - **Phase 5 (Frontier)**: 0D fusion power balance concept, national energy cost optimisation.
 

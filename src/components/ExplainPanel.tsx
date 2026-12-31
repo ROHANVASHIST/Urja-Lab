@@ -124,6 +124,29 @@ export function ExplainPanel({
             </div>
           ))}
         </div>
+
+        {module.ports && module.ports.length > 0 && (
+          <div className="mt-4">
+            <h4 className="mb-1.5 text-xs font-semibold text-slate-800">Typed System Ports</h4>
+            <div className="divide-y divide-slate-100 rounded-md border border-slate-200 bg-white">
+              {module.ports.map((port) => {
+                const dirSymbol = port.direction === 'in' ? '→ IN' : port.direction === 'out' ? 'OUT →' : '↔ BI';
+                return (
+                  <div key={port.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]">
+                    <div className="min-w-0">
+                      <span className="font-medium text-slate-800">{port.label}</span>
+                      <span className="text-slate-400"> · </span>
+                      <span className="capitalize text-slate-500">{port.type}</span>
+                    </div>
+                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-slate-600">
+                      {dirSymbol} ({port.unit})
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 3. Live Parameter Limits Table */}
