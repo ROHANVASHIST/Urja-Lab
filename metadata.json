@@ -1,0 +1,6 @@
+{
+  "name": "EnerLab — Interactive 3D Energy Systems Lab",
+  "description": "Explore physically grounded 3D energy systems including wind turbines, solar PV arrays, lithium-ion batteries, microgrids, hydro stations, and heat pumps with live equations, Sankey flows, fault injection, and benchmark validation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

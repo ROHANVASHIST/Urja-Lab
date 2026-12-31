@@ -1,0 +1,630 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  PanelRightClose,
+  PanelRightOpen,
+  Pause,
+  Play,
+  RotateCcw,
+  Scissors,
+  Wind,
+  Zap,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CompareView } from './components/CompareView';
+import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
+import { LibraryView } from './components/LibraryView';
+import { ValidationView } from './components/ValidationView';
+import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
+import {
+  ActiveFault,
+  DynamicState,
+  SavedRunSnapshot,
+  SimulationOutput,
+  SystemId,
+  TimeSeriesSample,
+} from './physics/types';
+import { EnergyViewport } from './scene/EnergyViewport';
+
+type ViewMode = 'lab' | 'library' | 'compare' | 'validation';
+
+const STORAGE_BASELINE_KEY = 'enerlab_baseline_v1';
+
+function getDefaultParams(systemId: SystemId): Record<string, number> {
+  const mod = SYSTEM_MODULES[systemId];
+  const out: Record<string, number> = {};
+  for (const p of mod.parameters) {
+    out[p.id] = p.defaultValue;
+  }
+  return out;
+}
+
+function decodeHashState(): { systemId: SystemId; params?: Record<string, number> } | null {
+  try {
+    const raw = window.location.hash;
+    if (!raw || !raw.startsWith('#s=')) return null;
+    const json = atob(decodeURIComponent(raw.slice(3)));
+    const parsed = JSON.parse(json) as { systemId?: string; params?: Record<string, number> };
+    if (parsed.systemId && parsed.systemId in SYSTEM_MODULES) {
+      return { systemId: parsed.systemId as SystemId, params: parsed.params };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function loadStoredBaseline(): SavedRunSnapshot | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_BASELINE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedRunSnapshot;
+    if (parsed?.systemId && parsed.systemId in SYSTEM_MODULES) return parsed;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export default function App() {
+  const initialHash = useMemo(() => decodeHashState(), []);
+  const initialSystemId: SystemId = initialHash?.systemId ?? 'wind';
+
+  const [view, setView] = useState<ViewMode>('lab');
+  const [systemId, setSystemId] = useState<SystemId>(initialSystemId);
+  const [params, setParams] = useState<Record<string, number>>(() => ({
+    ...getDefaultParams(initialSystemId),
+    ...(initialHash?.params ?? {}),
+  }));
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('controls');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [dockOpen, setDockOpen] = useState(true);
+
+  const [playing, setPlaying] = useState(true);
+  const [speed, setSpeed] = useState<1 | 5 | 20>(1);
+  const [cutaway, setCutaway] = useState(false);
+  const [showFlows, setShowFlows] = useState(true);
+  const [resetCamToken, setResetCamToken] = useState(0);
+
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+  const [focusTarget, setFocusTarget] = useState<[number, number, number] | null>(null);
+  const [activeFaults, setActiveFaults] = useState<ActiveFault[]>([]);
+  const [baselineSnapshot, setBaselineSnapshot] = useState<SavedRunSnapshot | null>(() => loadStoredBaseline());
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+
+  const activeModule = SYSTEM_MODULES[systemId];
+
+  // Physics engine state refs for crisp simulation stepping without re-creating intervals unnecessarily
+  const stateRef = useRef<DynamicState>(activeModule.createInitialState(params));
+  const paramsRef = useRef(params);
+  const faultsRef = useRef<ActiveFault[]>(activeFaults);
+  paramsRef.current = params;
+  faultsRef.current = activeFaults;
+
+  const [simTick, setSimTick] = useState<{ output: SimulationOutput; simTime: number }>(() => {
+    const res = activeModule.step(activeModule.createInitialState(params), params, 0.05, []);
+    return { output: res.output, simTime: res.nextState.t };
+  });
+  const [samples, setSamples] = useState<TimeSeriesSample[]>([]);
+  const lastSampleTimeRef = useRef(-1);
+
+  // Instantaneous physics evaluation whenever params change (L1 <100ms requirement!)
+  const recomputeInstant = useCallback(
+    (nextParams: Record<string, number>, modId = systemId, faults = faultsRef.current) => {
+      const mod = SYSTEM_MODULES[modId];
+      const res = mod.step(stateRef.current, nextParams, 0.016, faults);
+      stateRef.current = res.nextState;
+      setSimTick({ output: res.output, simTime: res.nextState.t });
+    },
+    [systemId],
+  );
+
+  // Switch system cleanly
+  const handleSelectSystem = useCallback((nextId: SystemId, presetId?: string) => {
+    const mod = SYSTEM_MODULES[nextId];
+    let nextParams = getDefaultParams(nextId);
+    if (presetId) {
+      const preset = mod.presets.find((p) => p.id === presetId);
+      if (preset) nextParams = { ...nextParams, ...preset.params };
+    }
+    setSystemId(nextId);
+    setParams(nextParams);
+    setActiveFaults([]);
+    setSelectedPartId(null);
+    setFocusTarget(null);
+    stateRef.current = mod.createInitialState(nextParams);
+    lastSampleTimeRef.current = -1;
+    const res = mod.step(stateRef.current, nextParams, 0.05, []);
+    stateRef.current = res.nextState;
+    setSimTick({ output: res.output, simTime: res.nextState.t });
+    setSamples([{ t: 0, values: res.output.channels }]);
+    setView('lab');
+  }, []);
+
+  // Periodic simulation tick (10 Hz UI telemetry, 3D smoothly interpolates at 60fps!)
+  useEffect(() => {
+    const intervalMs = 100;
+    const timer = window.setInterval(() => {
+      if (!playing) return;
+      const mod = SYSTEM_MODULES[systemId];
+      const dt = (intervalMs / 1000) * speed;
+      const activeNow = faultsRef.current.filter((f) => stateRef.current.t <= f.endsAt);
+      if (activeNow.length !== faultsRef.current.length) {
+        setActiveFaults(activeNow);
+      }
+      const res = mod.step(stateRef.current, paramsRef.current, dt, activeNow);
+      stateRef.current = res.nextState;
+      setSimTick({ output: res.output, simTime: res.nextState.t });
+
+      if (res.nextState.t - lastSampleTimeRef.current >= Math.max(0.25, speed * 0.15)) {
+        lastSampleTimeRef.current = res.nextState.t;
+        setSamples((prev) => {
+          const next = [...prev, { t: Number(res.nextState.t.toFixed(2)), values: res.output.channels }];
+          return next.length > 90 ? next.slice(next.length - 90) : next;
+        });
+      }
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [playing, speed, systemId]);
+
+  // Keyboard shortcuts (Space = Play/Pause, H = Hide/Show Dock, C = Cutaway)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space' && view === 'lab') {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 'h' && view === 'lab') {
+        setDockOpen((d) => !d);
+      } else if (e.key.toLowerCase() === 'c' && view === 'lab') {
+        setCutaway((c) => !c);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view]);
+
+  const handleParamChange = (id: string, value: number) => {
+    const next = { ...params, [id]: value };
+    setParams(next);
+    recomputeInstant(next);
+  };
+
+  const handlePresetSelect = (presetId: string) => {
+    const preset = activeModule.presets.find((p) => p.id === presetId);
+    if (!preset) return;
+    const next = { ...params, ...preset.params };
+    setParams(next);
+    stateRef.current = activeModule.createInitialState(next);
+    recomputeInstant(next);
+  };
+
+  const handleResetParams = () => {
+    const next = getDefaultParams(systemId);
+    setParams(next);
+    setActiveFaults([]);
+    stateRef.current = activeModule.createInitialState(next);
+    lastSampleTimeRef.current = -1;
+    setSamples([]);
+    recomputeInstant(next, systemId, []);
+  };
+
+  const handleResetSim = () => {
+    setActiveFaults([]);
+    stateRef.current = activeModule.createInitialState(params);
+    lastSampleTimeRef.current = -1;
+    const res = activeModule.step(stateRef.current, params, 0.05, []);
+    stateRef.current = res.nextState;
+    setSimTick({ output: res.output, simTime: res.nextState.t });
+    setSamples([{ t: 0, values: res.output.channels }]);
+  };
+
+  const handleSelectPart = useCallback(
+    (partId: string | null) => {
+      setSelectedPartId(partId);
+      if (partId) {
+        const part = SYSTEM_MODULES[systemId].parts.find((p) => p.id === partId);
+        if (part?.focusTarget) setFocusTarget(part.focusTarget);
+        setInspectorOpen(true);
+        setInspectorTab('explain');
+      }
+    },
+    [systemId],
+  );
+
+  const handleInjectFault = (faultId: string) => {
+    const def = activeModule.faults.find((f) => f.id === faultId);
+    if (!def) return;
+    const nowT = stateRef.current.t;
+    setActiveFaults((prev) => {
+      const rest = prev.filter((f) => f.id !== faultId);
+      const next = [...rest, { id: faultId, startedAt: nowT, endsAt: nowT + def.durationSec * (speed === 1 ? 1 : 0.8 + speed * 0.2) }];
+      faultsRef.current = next;
+      return next;
+    });
+    setPlaying(true);
+  };
+
+  const saveSnapshot = (snap: SavedRunSnapshot) => {
+    setBaselineSnapshot(snap);
+    try {
+      localStorage.setItem(STORAGE_BASELINE_KEY, JSON.stringify(snap));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handlePinCurrent = () => {
+    const snap: SavedRunSnapshot = {
+      id: `run-${Date.now()}`,
+      label: `Run A (${activeModule.shortName})`,
+      systemId,
+      modelVersion: activeModule.version,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      params: { ...params },
+      output: simTick.output,
+    };
+    saveSnapshot(snap);
+  };
+
+  const handleApplyPresetAsBaseline = (presetId: string) => {
+    const preset = activeModule.presets.find((p) => p.id === presetId);
+    if (!preset) return;
+    const baseParams = { ...getDefaultParams(systemId), ...preset.params };
+    const st = activeModule.createInitialState(baseParams);
+    const res = activeModule.step(st, baseParams, 0.05, []);
+    saveSnapshot({
+      id: `preset-${preset.id}`,
+      label: preset.label,
+      systemId,
+      modelVersion: activeModule.version,
+      createdAt: 'Preset',
+      params: baseParams,
+      output: res.output,
+    });
+  };
+
+  const handleClearBaseline = () => {
+    setBaselineSnapshot(null);
+    try {
+      localStorage.removeItem(STORAGE_BASELINE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleShareLink = async () => {
+    const payload = encodeURIComponent(btoa(JSON.stringify({ systemId, params })));
+    const url = `${window.location.origin}${window.location.pathname}#s=${payload}`;
+    window.history.replaceState(null, '', `#s=${payload}`);
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareFeedback('Link Copied');
+    } catch {
+      setShareFeedback('URL Updated');
+    }
+    window.setTimeout(() => setShareFeedback(null), 2200);
+  };
+
+  const handleExportCsv = () => {
+    const channelKeys = activeModule.channels.map((c) => c.key);
+    const header = [
+      'time_s',
+      ...channelKeys.map((k) => {
+        const ch = activeModule.channels.find((c) => c.key === k)!;
+        return `${ch.key}_${ch.unit.replace(/[^a-zA-Z0-9]/g, '')}`;
+      }),
+    ];
+    const metaLines = [
+      `# EnerLab Export`,
+      `# System: ${activeModule.name} (${activeModule.id})`,
+      `# Model Version: ${activeModule.version}`,
+      `# Validation: ${activeModule.validation.statusLabel}`,
+      `# Parameters: ${JSON.stringify(params)}`,
+    ];
+    const rows = (samples.length > 0 ? samples : [{ t: simTick.simTime, values: simTick.output.channels }]).map(
+      (s) => [s.t.toFixed(2), ...channelKeys.map((k) => String(s.values[k] ?? ''))].join(','),
+    );
+    const csv = [...metaLines, header.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `enerlab-${systemId}-v${activeModule.version}.csv`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+
+  const navItems: { id: ViewMode; label: string }[] = [
+    { id: 'library', label: 'Library' },
+    { id: 'lab', label: 'Lab' },
+    { id: 'compare', label: 'Compare' },
+    { id: 'validation', label: 'Validation' },
+  ];
+
+  const primaryFault = activeModule.faults[0];
+  const primaryFaultActive = primaryFault && activeFaults.some((f) => f.id === primaryFault.id);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#f4f6f9] text-slate-900">
+      {/* Strict 3-Zone Top Navigation Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-5">
+        {/* Zone 1: Single text element wordmark */}
+        <button
+          type="button"
+          onClick={() => setView('lab')}
+          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          EnerLab
+        </button>
+
+        {/* Zone 2: 4 clean single-line text nav links */}
+        <nav className="flex items-center gap-6" aria-label="Primary">
+          {navItems.map((item) => {
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setView(item.id)}
+                className={`relative py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none ${
+                  active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                {item.label}
+                {active && <span className="absolute right-0 bottom-0 left-0 h-[2px] bg-blue-700" />}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Zone 3: 1 primary action */}
+        <div className="flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Export CSV
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace Area */}
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {view === 'library' && (
+          <LibraryView activeSystemId={systemId} onOpenSystem={handleSelectSystem} />
+        )}
+
+        {view === 'compare' && (
+          <CompareView
+            module={activeModule}
+            currentParams={params}
+            currentOutput={simTick.output}
+            baseline={baselineSnapshot}
+            onPinCurrent={handlePinCurrent}
+            onClearBaseline={handleClearBaseline}
+            onApplyPresetAsBaseline={handleApplyPresetAsBaseline}
+          />
+        )}
+
+        {view === 'validation' && (
+          <ValidationView
+            activeSystemId={systemId}
+            onSelectSystem={(id) => handleSelectSystem(id)}
+          />
+        )}
+
+        {view === 'lab' && (
+          <div className="flex h-full w-full flex-col lg:flex-row">
+            {/* 3D Viewport Stage (Unobstructed Center) */}
+            <div className="relative min-h-[340px] flex-1 overflow-hidden bg-[#eaeff4]">
+              <EnergyViewport
+                systemId={systemId}
+                signals={simTick.output.signals}
+                selectedPartId={selectedPartId}
+                cutaway={cutaway}
+                showFlows={showFlows}
+                playing={playing}
+                resetToken={resetCamToken}
+                focusTarget={focusTarget}
+                onSelectPart={handleSelectPart}
+              />
+
+              {/* Top-left unboxed system readout + quick switcher (solid translucent, zero backdrop-blur) */}
+              <div className="pointer-events-none absolute top-4 left-4 right-4 z-10 flex flex-wrap items-start justify-between gap-3">
+                <div className="pointer-events-auto max-w-md rounded-md border border-slate-200/90 bg-white/92 px-3.5 py-2.5 shadow-sm">
+                  <div className="text-[11px] text-slate-500">
+                    <span>{activeModule.family}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span className="font-medium text-slate-700">{simTick.output.operatingState}</span>
+                  </div>
+                  <h1 className="text-base font-semibold leading-snug text-slate-900">
+                    {activeModule.name}
+                  </h1>
+                  <div className="mt-2 flex flex-wrap items-center gap-1">
+                    {SYSTEM_LIST.map((sys) => {
+                      const active = sys.id === systemId;
+                      return (
+                        <button
+                          key={sys.id}
+                          type="button"
+                          onClick={() => handleSelectSystem(sys.id)}
+                          className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-blue-700 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                          }`}
+                        >
+                          {sys.shortName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Top-right viewport view toggles */}
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCutaway((c) => !c)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      cutaway
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Toggle cutaway shell (C)"
+                  >
+                    <Scissors className="h-3.5 w-3.5" />
+                    Cutaway
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFlows((f) => !f)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      showFlows
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Show physical energy/flow streamlines"
+                  >
+                    {systemId === 'wind' ? <Wind className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    Flows
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResetCamToken((t) => t + 1)}
+                    className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white/92 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-white cursor-pointer whitespace-nowrap"
+                    title="Reset camera angle"
+                  >
+                    Reset View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorOpen((o) => !o)}
+                    className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white/92 p-1.5 text-slate-700 shadow-sm hover:bg-white cursor-pointer"
+                    title={inspectorOpen ? 'Hide inspector panel' : 'Show inspector panel'}
+                    aria-label={inspectorOpen ? 'Hide inspector panel' : 'Show inspector panel'}
+                  >
+                    {inspectorOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Unified Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
+              <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center">
+                <button
+                  type="button"
+                  onClick={() => setDockOpen((d) => !d)}
+                  className="pointer-events-auto mb-1 inline-flex items-center gap-1 rounded-t-md border border-b-0 border-slate-200 bg-white/92 px-2.5 py-0.5 text-[10.5px] font-medium text-slate-600 shadow-sm hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                  title="Collapse/Expand playback dock (H)"
+                >
+                  {dockOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+                  {dockOpen ? 'Hide Controls' : 'Show Controls'}
+                </button>
+
+                {dockOpen && (
+                  <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-md border border-slate-200 bg-white/95 px-3 py-2 shadow-sm max-w-[94vw]">
+                    <button
+                      type="button"
+                      onClick={() => setPlaying((p) => !p)}
+                      className="inline-flex items-center gap-1.5 rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      title="Play or pause simulation (Space)"
+                    >
+                      {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      {playing ? 'Pause' : 'Play'}
+                    </button>
+
+                    <div className="flex items-center gap-0.5 rounded bg-slate-100 p-0.5" role="group" aria-label="Simulation speed">
+                      {([1, 5, 20] as const).map((spd) => (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() => setSpeed(spd)}
+                          className={`rounded px-2 py-1 font-mono text-[11px] font-medium tabular-nums cursor-pointer whitespace-nowrap ${
+                            speed === spd ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {spd}×
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleResetSim}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                      title="Reset simulation clock and dynamic states"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span className="font-mono text-[11px] tabular-nums">{simTick.simTime.toFixed(0)}s</span>
+                    </button>
+
+                    {primaryFault && (
+                      <>
+                        <span className="hidden h-4 w-px bg-slate-200 sm:inline-block" aria-hidden="true" />
+                        <button
+                          type="button"
+                          onClick={() => handleInjectFault(primaryFault.id)}
+                          className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                            primaryFaultActive
+                              ? 'border-amber-600 bg-amber-600 text-white'
+                              : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                          }`}
+                          title={primaryFault.description}
+                        >
+                          <Zap className="h-3.5 w-3.5" />
+                          {primaryFault.label}
+                        </button>
+                      </>
+                    )}
+
+                    <span className="hidden text-[10.5px] text-slate-400 md:inline-block pl-1 whitespace-nowrap">
+                      Click any 3D part to inspect equations
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right Collapsible Inspector Panel */}
+            {inspectorOpen && (
+              <InspectorPanel
+                module={activeModule}
+                tab={inspectorTab}
+                onTabChange={setInspectorTab}
+                params={params}
+                onParamChange={handleParamChange}
+                onPresetSelect={handlePresetSelect}
+                onResetParams={handleResetParams}
+                output={simTick.output}
+                samples={samples}
+                simTime={simTick.simTime}
+                selectedPartId={selectedPartId}
+                onSelectPart={handleSelectPart}
+                activeFaults={activeFaults}
+                onInjectFault={handleInjectFault}
+                onClearFaults={() => {
+                  setActiveFaults([]);
+                  faultsRef.current = [];
+                }}
+                baselineSnapshot={baselineSnapshot}
+                onSaveBaseline={handlePinCurrent}
+                onClearBaseline={handleClearBaseline}
+                onShareLink={handleShareLink}
+                shareFeedback={shareFeedback}
+              />
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
