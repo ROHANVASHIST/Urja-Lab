@@ -425,13 +425,15 @@ export default function App() {
   if (view === 'landing') {
     return (
       <LandingPage
-        onEnterLab={(targetId) => {
+        onEnterLab={(targetId, initialOverlay) => {
+          if (initialOverlay) setOverlayMode(initialOverlay);
           if (targetId && targetId !== systemId) {
             handleSelectSystem(targetId);
           } else {
             setView('lab');
           }
         }}
+        onOpenBuilder={() => setView('builder')}
         onOpenLibrary={() => setView('library')}
         onOpenCompare={() => setView('compare')}
         onOpenValidation={() => setView('validation')}

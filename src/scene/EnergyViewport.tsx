@@ -269,7 +269,10 @@ export function EnergyViewport({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(width, height);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.setSize(width, height, false);
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(renderer.domElement);
@@ -511,14 +514,25 @@ export function EnergyViewport({
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
 
+    let resizeRafId = 0;
+    let lastW = width;
+    let lastH = height;
     const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.max(1, entry.contentRect.width);
-        const h = Math.max(1, entry.contentRect.height);
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const w = Math.max(1, Math.round(entry.contentRect.width));
+      const h = Math.max(1, Math.round(entry.contentRect.height));
+      if (w === lastW && h === lastH) return;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (disposed) return;
+        lastW = w;
+        lastH = h;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
-      }
+        renderer.setSize(w, h, false);
+      });
     });
     ro.observe(container);
 
@@ -717,6 +731,7 @@ export function EnergyViewport({
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       window.clearTimeout(timerId);
       ro.disconnect();
       controls.removeEventListener('start', cancelGoal);

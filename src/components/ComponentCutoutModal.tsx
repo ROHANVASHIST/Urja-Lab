@@ -226,7 +226,10 @@ export function ComponentCutoutModal({
     renderer.toneMappingExposure = 1.08;
     renderer.localClippingEnabled = true;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(width, height);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.setSize(width, height, false);
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -477,14 +480,26 @@ export function ComponentCutoutModal({
     renderer.domElement.addEventListener('pointermove', onMove);
     renderer.domElement.addEventListener('pointerleave', hideTip);
 
+    let disposed = false;
+    let resizeRafId = 0;
+    let lastW = width;
+    let lastH = height;
     const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const w = Math.max(1, e.contentRect.width);
-        const h = Math.max(1, e.contentRect.height);
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const w = Math.max(1, Math.round(entry.contentRect.width));
+      const h = Math.max(1, Math.round(entry.contentRect.height));
+      if (w === lastW && h === lastH) return;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (disposed) return;
+        lastW = w;
+        lastH = h;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
-      }
+        renderer.setSize(w, h, false);
+      });
     });
     ro.observe(container);
 
@@ -659,7 +674,9 @@ export function ComponentCutoutModal({
     tick();
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       resetTriggerRef.current = null;
       ro.disconnect();
       controls.dispose();
