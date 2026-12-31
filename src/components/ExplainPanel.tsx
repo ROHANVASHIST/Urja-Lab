@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { getPartFlowStages } from '../physics/flowStages';
 import { PREDICTION_CHALLENGES } from '../physics/predictions';
 import { SimulationOutput, SystemModule } from '../physics/types';
 
@@ -41,6 +42,7 @@ export function ExplainPanel({
 }: ExplainPanelProps) {
   const selectedPart =
     module.parts.find((p) => p.id === selectedPartId) ?? module.parts[0];
+  const partFlowStages = getPartFlowStages(module.id, selectedPart.id);
 
   // Predict-then-run local state (resets cleanly per system)
   const challenge = PREDICTION_CHALLENGES[module.id];
@@ -126,6 +128,37 @@ export function ExplainPanel({
           )}
         </div>
         <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{selectedPart.summary}</p>
+
+        {partFlowStages.length > 0 && (
+          <div className="mt-3.5 space-y-2">
+            <h4 className="text-xs font-semibold text-slate-800">Fuel & Phase Transformation Here</h4>
+            {partFlowStages.map((fs, idx) => (
+              <div key={`${fs.stage}-${idx}`} className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-[11px] leading-snug">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: fs.color }} />
+                    {fs.stage}: {fs.medium}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-500">{fs.state}</span>
+                </div>
+                <div className="mt-1.5 space-y-1 text-slate-700">
+                  <div>
+                    <span className="font-semibold text-slate-500">In: </span>
+                    {fs.fuelIn}
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-500">Out: </span>
+                    <span className="text-slate-900">{fs.fuelOut}</span>
+                  </div>
+                  <div className="rounded border border-teal-200/80 bg-teal-50/80 px-2 py-1 text-teal-950">
+                    <span className="font-semibold text-teal-800">Changed: </span>
+                    {fs.whatChanged}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="mt-4 space-y-2">
           <h4 className="text-xs font-semibold text-slate-800">Active Governing Equations</h4>

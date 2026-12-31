@@ -580,30 +580,84 @@ export function ComponentCutoutModal({
             <aside className="lab-scroll w-full overflow-y-auto border-t border-slate-200 bg-white p-5 lg:w-[372px] lg:shrink-0 lg:border-t-0 lg:border-l">
               <p className="text-xs leading-relaxed text-slate-600">{part.summary}</p>
 
-              {/* Stage Medium / Fuel / State */}
+              {/* Stage Medium / Fuel / Phase Transformation */}
               <section className="mt-4 border-t border-slate-200 pt-3.5">
-                <h3 className="text-xs font-semibold text-slate-900">Fuel, Fluid & State Flow</h3>
-                <div className="mt-2 space-y-1.5">
+                <h3 className="text-xs font-semibold text-slate-900">Fuel, Flow & What Changed</h3>
+
+                {/* Clickable Full System Phase Chain */}
+                {allSystemStages.length > 1 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-50/70 p-1.5">
+                    {allSystemStages.map((st, idx) => {
+                      const here = st.partId === part.id;
+                      return (
+                        <div key={`${st.stage}-nav-${idx}`} className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onSelectPart?.(st.partId)}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
+                              here
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-white text-slate-600 border border-slate-200 hover:border-blue-400 hover:text-blue-700'
+                            }`}
+                          >
+                            {idx + 1}. {st.stage}
+                          </button>
+                          {idx < allSystemStages.length - 1 && (
+                            <span className="text-[10px] text-slate-400">→</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="mt-2.5 space-y-2.5">
                   {flowStages.map((fs, i) => (
                     <div
                       key={`${fs.stage}-${i}`}
-                      className="flex items-start justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px]"
+                      className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-[11px]"
                     >
-                      <div className="flex items-start gap-2 min-w-0">
-                        <span
-                          className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: fs.color }}
-                        />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-800">{fs.medium}</div>
-                          <div className="text-[10.5px] text-slate-500">
-                            {fs.stage} · {fs.kind === 'in' ? 'Inlet' : fs.kind === 'out' ? 'Outlet / Exhaust' : 'Internal Process'}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <span
+                            className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: fs.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900">{fs.medium}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {fs.stage} · {fs.kind === 'in' ? 'Inlet' : fs.kind === 'out' ? 'Outlet / Exhaust' : 'Internal Process'}
+                            </div>
                           </div>
                         </div>
+                        <span className="shrink-0 font-mono text-[10px] font-medium text-slate-700 text-right">
+                          {fs.state}
+                        </span>
                       </div>
-                      <span className="shrink-0 font-mono text-[10px] font-medium text-slate-700 text-right">
-                        {fs.state}
-                      </span>
+
+                      <div className="mt-2 space-y-1.5 border-t border-slate-200/80 pt-2 leading-snug">
+                        <div>
+                          <span className="font-semibold text-slate-500">Fuel / In: </span>
+                          <span className="text-slate-800">{fs.fuelIn}</span>
+                        </div>
+                        <div>
+                          <span className="font-semibold text-slate-500">Process: </span>
+                          <span className="text-slate-700">{fs.process}</span>
+                        </div>
+                        <div>
+                          <span className="font-semibold text-slate-500">Fuel / Out: </span>
+                          <span className="font-medium text-slate-900">{fs.fuelOut}</span>
+                        </div>
+                        <div className="rounded border border-teal-200/80 bg-teal-50/80 px-2 py-1.5 text-teal-950">
+                          <span className="font-semibold text-teal-800">What changed: </span>
+                          <span>{fs.whatChanged}</span>
+                        </div>
+                        {fs.transitionToNext && (
+                          <div className="text-[10.5px] font-medium text-blue-700">
+                            Flowing next → {fs.transitionToNext}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -34,6 +34,7 @@ export function LandingPage({
   const [cutaway, setCutaway] = useState(true);
   const [showFlows, setShowFlows] = useState(true);
   const [hoveredName, setHoveredName] = useState<string | null>(null);
+  const [activeStageIdx, setActiveStageIdx] = useState<number>(0);
   const [simClock, setSimClock] = useState(0);
 
   const heroModule = SYSTEM_MODULES[heroSystemId];
@@ -53,6 +54,7 @@ export function LandingPage({
     setHeroSystemId(id);
     setHeroParams(next);
     setHoveredName(null);
+    setActiveStageIdx(0);
   };
 
   // Gentle live tick so hero rotor / flows animate continuously
@@ -322,24 +324,65 @@ export function LandingPage({
                 </div>
               </div>
 
-              {/* Medium & Physical State Stage Bar */}
-              <div className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-200 bg-white px-3.5 py-2.5">
-                {stages.map((fs, i, arr) => (
-                  <div key={`${fs.stage}-${i}`} className="flex items-center gap-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10.5px] whitespace-nowrap">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: fs.color }}
-                      />
-                      <span className="font-semibold text-slate-800">{fs.medium}</span>
-                      <span className="text-slate-400">·</span>
-                      <span className="text-slate-600">{fs.state}</span>
-                    </span>
-                    {i < arr.length - 1 && (
-                      <span className="text-[11px] font-bold text-slate-400">→</span>
-                    )}
-                  </div>
-                ))}
+              {/* Interactive Medium, Fuel & Phase-Change Stage Bar */}
+              <div className="border-t border-slate-200 bg-white">
+                <div className="flex items-center gap-1.5 overflow-x-auto px-3.5 py-2.5">
+                  {stages.map((fs, i, arr) => {
+                    const selected = i === activeStageIdx;
+                    return (
+                      <div key={`${fs.stage}-${i}`} className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onMouseEnter={() => setActiveStageIdx(i)}
+                          onClick={() => setActiveStageIdx(i)}
+                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10.5px] whitespace-nowrap cursor-pointer transition-colors ${
+                            selected
+                              ? 'border-blue-600 bg-blue-50 text-blue-900'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-300'
+                          }`}
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: fs.color }}
+                          />
+                          <span className="font-semibold">{fs.medium}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className={selected ? 'text-blue-700' : 'text-slate-600'}>{fs.state}</span>
+                        </button>
+                        {i < arr.length - 1 && (
+                          <span className="text-[11px] font-bold text-slate-400">→</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {stages[activeStageIdx] && (() => {
+                  const s = stages[activeStageIdx];
+                  return (
+                    <div className="grid grid-cols-1 gap-2 border-t border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-[11px] leading-snug sm:grid-cols-3">
+                      <div>
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          Step {activeStageIdx + 1} Fuel / In
+                        </span>
+                        <div className="mt-0.5 text-slate-800">{s.fuelIn}</div>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-teal-700">
+                          What Changed After Phase
+                        </span>
+                        <div className="mt-0.5 text-slate-900">{s.whatChanged}</div>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-blue-700">
+                          Flowing Out / Next
+                        </span>
+                        <div className="mt-0.5 text-slate-800">
+                          {s.transitionToNext ? `${s.transitionToNext} →` : s.fuelOut}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

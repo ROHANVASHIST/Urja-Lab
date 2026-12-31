@@ -107,6 +107,7 @@ export default function App() {
   const [baselineSnapshot, setBaselineSnapshot] = useState<SavedRunSnapshot | null>(() => loadStoredBaseline());
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
+  const [hoveredFlowIdx, setHoveredFlowIdx] = useState<number | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
 
@@ -198,6 +199,7 @@ export default function App() {
     setParams(nextParams);
     setSelectedPartId(null);
     setCutoutPartId(null);
+    setHoveredFlowIdx(null);
     setFocusTarget(null);
     engineRef.current?.setSystem(nextId, nextParams);
     setView('lab');
@@ -637,37 +639,108 @@ export default function App() {
 
               {/* Stage-by-stage Medium / Fuel / State Flow Strip + Bottom Control Dock */}
               <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center max-w-[96vw]">
-                {showFlows && dockOpen && (
-                  <div
-                    className="pointer-events-auto mb-1.5 flex max-w-[94vw] items-center gap-1 overflow-x-auto rounded-md border border-slate-200/90 bg-white/95 px-2.5 py-1.5 shadow-sm"
-                    aria-label="Working fluid, fuel, and phase state at each stage"
-                  >
-                    {(SYSTEM_FLOW_STAGES[systemId] ?? []).map((fs, i, arr) => (
-                      <div key={`${fs.stage}-${i}`} className="flex items-center gap-1 shrink-0">
+                {showFlows && dockOpen && (() => {
+                  const stages = SYSTEM_FLOW_STAGES[systemId] ?? [];
+                  const hoveredStage = hoveredFlowIdx !== null ? stages[hoveredFlowIdx] : null;
+                  return (
+                    <div
+                      className="pointer-events-auto relative mb-1.5 flex max-w-[94vw] flex-col items-center"
+                      onMouseLeave={() => setHoveredFlowIdx(null)}
+                    >
+                      {hoveredStage && hoveredFlowIdx !== null && (
+                        <div className="mb-1.5 w-[min(92vw,540px)] rounded-md border border-slate-300 bg-white p-3 shadow-lg text-[11px] leading-snug">
+                          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: hoveredStage.color }}
+                              />
+                              Step {hoveredFlowIdx + 1}: {hoveredStage.stage} ({hoveredStage.medium})
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">{hoveredStage.state}</span>
+                          </div>
+                          <div className="mt-2 space-y-1.5">
+                            <div className="grid grid-cols-[68px_1fr] gap-2">
+                              <span className="font-semibold text-slate-500">Fuel / In:</span>
+                              <span className="text-slate-800">{hoveredStage.fuelIn}</span>
+                            </div>
+                            <div className="grid grid-cols-[68px_1fr] gap-2">
+                              <span className="font-semibold text-slate-500">Process:</span>
+                              <span className="text-slate-700">{hoveredStage.process}</span>
+                            </div>
+                            <div className="grid grid-cols-[68px_1fr] gap-2">
+                              <span className="font-semibold text-slate-500">Fuel / Out:</span>
+                              <span className="font-medium text-slate-900">{hoveredStage.fuelOut}</span>
+                            </div>
+                            <div className="rounded border border-teal-200/80 bg-teal-50/80 px-2 py-1.5 text-teal-950">
+                              <span className="font-semibold text-teal-800">What changed: </span>
+                              {hoveredStage.whatChanged}
+                            </div>
+                            {hoveredStage.transitionToNext && (
+                              <div className="text-[10.5px] font-medium text-blue-700">
+                                Flowing to next phase → {hoveredStage.transitionToNext}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div
+                        className="flex max-w-[94vw] items-center gap-1 overflow-x-auto rounded-md border border-slate-200/90 bg-white/95 px-2.5 py-1.5 shadow-sm"
+                        aria-label="Working fluid, fuel, and phase state at each stage"
+                      >
+                        {stages.map((fs, i, arr) => (
+                          <div key={`${fs.stage}-${i}`} className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onMouseEnter={() => setHoveredFlowIdx(i)}
+                              onFocus={() => setHoveredFlowIdx(i)}
+                              onClick={() => {
+                                setSelectedPartId(fs.partId);
+                                setInspectorOpen(true);
+                                setInspectorTab('flow');
+                                setCutoutPartId(fs.partId);
+                              }}
+                              title={`Hover for fuel & phase change · Click for cutout (${fs.stage})`}
+                              className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer whitespace-nowrap ${
+                                hoveredFlowIdx === i
+                                  ? 'border-blue-600 bg-blue-50 text-blue-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-400 hover:bg-blue-50'
+                              }`}
+                            >
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: fs.color }}
+                              />
+                              <span className="font-semibold text-slate-800">{fs.medium}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-600">{fs.state}</span>
+                            </button>
+                            {i < arr.length - 1 && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] font-medium text-blue-700 whitespace-nowrap"
+                                title={fs.transitionToNext ? `Flowing: ${fs.transitionToNext}` : undefined}
+                              >
+                                →
+                              </span>
+                            )}
+                          </div>
+                        ))}
                         <button
                           type="button"
                           onClick={() => {
-                            setSelectedPartId(fs.partId);
-                            setCutoutPartId(fs.partId);
+                            setInspectorOpen(true);
+                            setInspectorTab('flow');
                           }}
-                          title={`Click to open zoomed cutout for ${fs.stage}`}
-                          className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10.5px] transition-colors hover:border-blue-400 hover:bg-blue-50 cursor-pointer whitespace-nowrap"
+                          className="ml-1 shrink-0 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                          title="Open complete step-by-step fuel and phase change panel"
                         >
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: fs.color }}
-                          />
-                          <span className="font-semibold text-slate-800">{fs.medium}</span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-slate-600">{fs.state}</span>
+                          All Steps
                         </button>
-                        {i < arr.length - 1 && (
-                          <span className="text-[11px] font-bold text-slate-400" aria-hidden="true">→</span>
-                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  );
+                })()}
 
                 <button
                   type="button"

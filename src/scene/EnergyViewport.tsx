@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { getPartFlowStages } from '../physics/flowStages';
 import { PartDoc, SystemId } from '../physics/types';
 import { buildEnergySystemScene, SceneHandle } from './builders';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
@@ -52,9 +53,11 @@ export function EnergyViewport({
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tipNameRef = useRef<HTMLDivElement | null>(null);
   const tipRoleRef = useRef<HTMLDivElement | null>(null);
+  const tipFlowRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
   // Store latest mutable props in refs so React updates never rebuild the WebGL scene
+  const systemIdRef = useRef(systemId);
   const partsRef = useRef(parts);
   const signalsRef = useRef(signals);
   const cutawayRef = useRef(cutaway);
@@ -64,6 +67,7 @@ export function EnergyViewport({
   const onSelectPartRef = useRef(onSelectPart);
   const onOpenCutoutRef = useRef(onOpenCutout);
 
+  systemIdRef.current = systemId;
   partsRef.current = parts;
   signalsRef.current = signals;
   cutawayRef.current = cutaway;
@@ -316,8 +320,8 @@ export function EnergyViewport({
       const rect = updatePointer(ev);
       const tip = tooltipRef.current;
       if (tip) {
-        const x = Math.min(rect.width - 210, Math.max(12, ev.clientX - rect.left + 14));
-        const y = Math.min(rect.height - 64, Math.max(12, ev.clientY - rect.top + 14));
+        const x = Math.min(rect.width - 270, Math.max(12, ev.clientX - rect.left + 14));
+        const y = Math.min(rect.height - 96, Math.max(12, ev.clientY - rect.top + 14));
         tip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       }
 
@@ -336,6 +340,15 @@ export function EnergyViewport({
         if (tip && tipNameRef.current && tipRoleRef.current && partDoc) {
           tipNameRef.current.textContent = partDoc.name;
           tipRoleRef.current.textContent = `${partDoc.role} · Double-click for cutout`;
+          if (tipFlowRef.current) {
+            const st = getPartFlowStages(systemIdRef.current, partDoc.id)[0];
+            if (st) {
+              tipFlowRef.current.textContent = `Flow: ${st.medium} (${st.state})${st.transitionToNext ? ` → ${st.transitionToNext}` : ''}`;
+              tipFlowRef.current.style.display = 'block';
+            } else {
+              tipFlowRef.current.style.display = 'none';
+            }
+          }
           tip.style.opacity = '1';
         }
         handle.setHighlight(partId ?? selectedPartRef.current);
@@ -496,10 +509,14 @@ export function EnergyViewport({
       <div
         ref={tooltipRef}
         style={{ opacity: 0, transition: 'opacity 120ms ease' }}
-        className="pointer-events-none fixed-none absolute top-0 left-0 z-20 max-w-[230px] rounded-md border border-slate-300 bg-white/95 px-2.5 py-1.5 shadow-md"
+        className="pointer-events-none fixed-none absolute top-0 left-0 z-20 max-w-[275px] rounded-md border border-slate-300 bg-white/95 px-2.5 py-2 shadow-md"
       >
         <div ref={tipNameRef} className="text-xs font-semibold leading-tight text-slate-900" />
         <div ref={tipRoleRef} className="mt-0.5 text-[10px] leading-tight text-slate-500" />
+        <div
+          ref={tipFlowRef}
+          className="mt-1 border-t border-slate-100 pt-1 text-[10px] font-medium leading-snug text-blue-700"
+        />
       </div>
     </div>
   );

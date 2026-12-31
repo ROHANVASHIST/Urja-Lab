@@ -8,9 +8,10 @@ import {
 } from '../physics/types';
 import { ExplainPanel } from './ExplainPanel';
 import { CharacteristicCurveChart, TimeSeriesChart } from './PhysicsCharts';
+import { ProcessFlowPanel } from './ProcessFlowPanel';
 import { SankeyDiagram } from './SankeyDiagram';
 
-export type InspectorTab = 'controls' | 'graphs' | 'explain' | 'faults';
+export type InspectorTab = 'controls' | 'flow' | 'graphs' | 'explain' | 'faults';
 
 interface InspectorPanelProps {
   module: SystemModule;
@@ -68,6 +69,7 @@ export function InspectorPanel({
 
   const tabs: { id: InspectorTab; label: string }[] = [
     { id: 'controls', label: 'Controls' },
+    { id: 'flow', label: 'Flow' },
     { id: 'graphs', label: 'Graphs' },
     { id: 'explain', label: 'Explain' },
     { id: 'faults', label: 'Faults' },
@@ -278,7 +280,17 @@ export function InspectorPanel({
           </div>
         )}
 
-        {/* TAB 2: GRAPHS & SANKEY */}
+        {/* TAB 2: FUEL & PHASE FLOW */}
+        {tab === 'flow' && (
+          <ProcessFlowPanel
+            module={module}
+            selectedPartId={selectedPartId}
+            onSelectPart={(pid) => onSelectPart(pid)}
+            onOpenCutout={onOpenCutout}
+          />
+        )}
+
+        {/* TAB 3: GRAPHS & SANKEY */}
         {tab === 'graphs' && (
           <div className="space-y-5">
             <SankeyDiagram data={output.sankey} />
