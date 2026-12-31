@@ -13,6 +13,7 @@ export interface BuilderNodeRecord {
   x: number;
   y: number;
   params: Record<string, number>;
+  faultMode?: 'nominal' | 'derated' | 'tripped';
 }
 
 export interface BuilderEdgeRecord {
