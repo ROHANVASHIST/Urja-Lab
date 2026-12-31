@@ -1,96 +1,45 @@
 import * as THREE from 'three';
 import { SystemId } from '../physics/types';
+import {
+  buildBiomass,
+  buildChpOrc,
+  buildCSP,
+  buildFusion,
+  buildGasTurbine,
+  buildGeothermal,
+  buildICEngine,
+  buildNuclear,
+  buildTidal,
+  buildWave,
+  buildWindFarm,
+} from './buildersMoreA';
+import {
+  buildBuildingEv,
+  buildDistrictHeating,
+  buildEnergyPlanning,
+  buildFlowBattery,
+  buildFlywheel,
+  buildPumpedHydro,
+  buildSupercapacitor,
+  buildSynfuels,
+  buildThermalStorage,
+  buildTransmissionGrid,
+} from './buildersMoreB';
+import {
+  addContactShadow,
+  cloneMat,
+  createCurveFlowDots,
+  makeHighlightHelper,
+  SceneHandle,
+  tagPart,
+  updateCurveFlowDots,
+} from './helpers';
 import { ProceduralTextureSet } from './textures';
 
-export interface SceneHandle {
-  group: THREE.Group;
-  defaultCameraPos: [number, number, number];
-  defaultTarget: [number, number, number];
-  update: (
-    signals: Record<string, number>,
-    elapsedSec: number,
-    dt: number,
-    cutaway: boolean,
-    showFlows: boolean,
-  ) => void;
-  setHighlight: (partId: string | null) => void;
-  pickables: THREE.Object3D[];
-}
+export type { SceneHandle } from './helpers';
 
 const _color = new THREE.Color();
 const _tempColor = new THREE.Color();
-const HIGHLIGHT_EMISSIVE = new THREE.Color('#2563eb');
-const ZERO_EMISSIVE = new THREE.Color('#000000');
-
-function tagPart(obj: THREE.Object3D, partId: string, pickables: THREE.Object3D[]) {
-  obj.userData.partId = partId;
-  if ((obj as THREE.Mesh).isMesh) {
-    pickables.push(obj);
-    obj.castShadow = true;
-    obj.receiveShadow = true;
-  }
-  obj.traverse((child) => {
-    child.userData.partId = partId;
-    if ((child as THREE.Mesh).isMesh) {
-      if (!pickables.includes(child)) pickables.push(child);
-      child.castShadow = true;
-      child.receiveShadow = true;
-    }
-  });
-}
-
-function makeHighlightHelper(group: THREE.Group) {
-  const originals = new Map<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial, THREE.Color>();
-  group.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (mesh.isMesh) {
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      if (mat && 'emissive' in mat && !originals.has(mat)) {
-        originals.set(mat, mat.emissive.clone());
-      }
-    }
-  });
-
-  // Track unique material clones per part for crisp selective highlight
-  return (partId: string | null) => {
-    group.traverse((child) => {
-      const mesh = child as THREE.Mesh;
-      if (!mesh.isMesh || mesh.userData.noHighlight) return;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      if (!mat || !('emissive' in mat)) return;
-      if (partId && mesh.userData.partId === partId) {
-        mat.emissive.copy(HIGHLIGHT_EMISSIVE);
-        mat.emissiveIntensity = 0.28;
-      } else {
-        const orig = originals.get(mat);
-        if (orig) mat.emissive.copy(orig);
-        else mat.emissive.copy(ZERO_EMISSIVE);
-        if (!mesh.userData.preserveEmissive) mat.emissiveIntensity = 0;
-      }
-    });
-  };
-}
-
-function cloneMat(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
-  return mat.clone();
-}
-
-function addContactShadow(parent: THREE.Group, tex: THREE.CanvasTexture, width: number, depth: number, y = 0.015) {
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, depth),
-    new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.72,
-    }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = y;
-  shadow.userData.noHighlight = true;
-  parent.add(shadow);
-  return shadow;
-}
 
 function createAirfoilBladeGeometry(): THREE.ExtrudeGeometry {
   const shape = new THREE.Shape();
@@ -258,6 +207,41 @@ function buildWindTurbine(tex: ProceduralTextureSet): SceneHandle {
   hsShaft.rotation.x = Math.PI / 2;
   hsShaft.position.set(0, 0.1, -0.78);
   drivetrainGroup.add(hsShaft);
+
+  // Interior planetary gear ring (visible inside cutaway)
+  const planetCarrier = new THREE.Group();
+  planetCarrier.position.set(0, 0.1, -0.3);
+  const gearMat = new THREE.MeshStandardMaterial({ color: '#eab308', metalness: 0.82, roughness: 0.28 });
+  for (let g = 0; g < 3; g++) {
+    const a = (g / 3) * Math.PI * 2;
+    const gear = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.78, 12), gearMat);
+    gear.rotation.x = Math.PI / 2;
+    gear.position.set(Math.cos(a) * 0.22, Math.sin(a) * 0.22, 0);
+    planetCarrier.add(gear);
+  }
+  drivetrainGroup.add(planetCarrier);
+
+  // Rear cooling fan & converter rack glow
+  const rearFan = new THREE.Group();
+  rearFan.position.set(0, 0.35, -1.68);
+  for (let f = 0; f < 4; f++) {
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.38, 0.04),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4 }),
+    );
+    blade.rotation.z = (f * Math.PI) / 2;
+    rearFan.add(blade);
+  }
+  drivetrainGroup.add(rearFan);
+
+  const convRack = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.45, 0.28),
+    new THREE.MeshStandardMaterial({ color: '#0d9488', emissive: '#0d9488', emissiveIntensity: 0.45 }),
+  );
+  convRack.position.set(0.38, -0.18, -1.25);
+  convRack.userData.preserveEmissive = true;
+  drivetrainGroup.add(convRack);
+
   tagPart(drivetrainGroup, 'nacelle', pickables);
   yawGroup.add(drivetrainGroup);
 
@@ -369,6 +353,8 @@ function buildWindTurbine(tex: ProceduralTextureSet): SceneHandle {
 
       rotorPivot.rotation.z = -targetAngle;
       rotorPivot.scale.setScalar(scale);
+      planetCarrier.rotation.z = -targetAngle * 3.5;
+      rearFan.rotation.z += dt * (2.5 + windSpeed * 0.4);
 
       const pitchRad = THREE.MathUtils.degToRad(pitchDeg);
       for (const pp of pitchPivots) {
@@ -460,6 +446,14 @@ function buildSolarPV(tex: ProceduralTextureSet): SceneHandle {
       const cell = new THREE.Mesh(new THREE.BoxGeometry(1.31, 0.02, 1.61), glassMat);
       cell.position.set(px, 0.036, pz);
       panelGroup.add(cell);
+
+      // Underside junction box (revealed when looking underneath or in cutaway)
+      const jBox = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.06, 0.2),
+        new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.6 }),
+      );
+      jBox.position.set(px, -0.055, pz - 0.35);
+      panelGroup.add(jBox);
     }
   }
   tagPart(panelGroup, 'pv-modules', pickables);
@@ -539,6 +533,21 @@ function buildSolarPV(tex: ProceduralTextureSet): SceneHandle {
   cloudVeil.userData.noHighlight = true;
   group.add(cloudVeil);
 
+  // DC Harness & Animated Electron Flow Pulses (panels -> combiner -> inverter -> AC)
+  const dcHarnessCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-2.6, 1.15, -1.4),
+    new THREE.Vector3(0.4, 1.15, -1.4),
+    new THREE.Vector3(2.9, 1.05, -1.4),
+    new THREE.Vector3(4.15, 0.98, -1.4),
+  ]);
+  const harnessPipe = new THREE.Mesh(
+    new THREE.TubeGeometry(dcHarnessCurve, 24, 0.038, 8, false),
+    new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 }),
+  );
+  harnessPipe.userData.noHighlight = true;
+  group.add(harnessPipe);
+  const dcPulses = createCurveFlowDots(group, dcHarnessCurve, 7, '#f59e0b', 0.075);
+
   const dummy = new THREE.Object3D();
   const setHighlight = makeHighlightHelper(group);
 
@@ -585,6 +594,9 @@ function buildSolarPV(tex: ProceduralTextureSet): SceneHandle {
         }
         rays.instanceMatrix.needsUpdate = true;
       }
+
+      const poaNorm = signals.poaNorm ?? 0.5;
+      updateCurveFlowDots(dcPulses, elapsedSec, 0.25 + poaNorm * 0.65, showFlows && poaNorm > 0.06);
     },
   };
 }
@@ -646,6 +658,16 @@ function buildBattery(tex: ProceduralTextureSet): SceneHandle {
     bar.userData.preserveEmissive = true;
     modGroup.add(bar);
     socBarMeshes.push(bar);
+
+    // Internal electrode plates (visible when cell casing turns cutaway)
+    for (let p = -1; p <= 1; p++) {
+      const plate = new THREE.Mesh(
+        new THREE.BoxGeometry(0.06, 0.68, 1.65),
+        new THREE.MeshStandardMaterial({ color: p === 0 ? '#0ea5e9' : '#c2692a', metalness: 0.8, roughness: 0.25 }),
+      );
+      plate.position.set(x + p * 0.24, y, 0);
+      modGroup.add(plate);
+    }
   }
   tagPart(modGroup, 'cell-modules', pickables);
   group.add(modGroup);
@@ -696,6 +718,13 @@ function buildBattery(tex: ProceduralTextureSet): SceneHandle {
   tagPart(bmsGroup, 'bms', pickables);
   group.add(bmsGroup);
 
+  const busFlowCurve = new THREE.LineCurve3(new THREE.Vector3(-2.1, 2.34, 0), new THREE.Vector3(2.55, 2.34, 0));
+  const busPulses = createCurveFlowDots(group, busFlowCurve, 6, '#2563eb', 0.085);
+  const coolFront = new THREE.LineCurve3(new THREE.Vector3(-2.6, 0.32, 1.42), new THREE.Vector3(2.6, 0.32, 1.42));
+  const coolBack = new THREE.LineCurve3(new THREE.Vector3(2.6, 0.32, -1.42), new THREE.Vector3(-2.6, 0.32, -1.42));
+  const coolDotsF = createCurveFlowDots(group, coolFront, 5, '#38bdf8', 0.07);
+  const coolDotsB = createCurveFlowDots(group, coolBack, 5, '#38bdf8', 0.07);
+
   const setHighlight = makeHighlightHelper(group);
 
   return {
@@ -704,28 +733,32 @@ function buildBattery(tex: ProceduralTextureSet): SceneHandle {
     defaultTarget: [0.3, 1.25, 0],
     pickables,
     setHighlight,
-    update: (signals, _elapsedSec, dt, cutaway) => {
+    update: (signals, elapsedSec, dt, cutaway, showFlows) => {
       const soc = THREE.MathUtils.clamp(signals.soc ?? 0.6, 0, 1);
       const tempC = signals.tempC ?? 25;
       const coolFault = (signals.coolFault ?? 0) > 0.5;
+      const charging = (signals.isCharging ?? 0) > 0.5;
 
       // Thermal color blend: cool slate -> warm amber -> hot red
       const heatT = THREE.MathUtils.clamp((tempC - 22) / 36, 0, 1);
       _color.set('#334155').lerp(_tempColor.set(heatT > 0.55 ? '#b91c1c' : '#d97706'), heatT * 0.72);
       for (const cm of cellMats) {
         cm.color.lerp(_color, Math.min(1, dt * 4));
+        cm.transparent = cutaway;
+        cm.opacity = cutaway ? 0.25 : 1.0;
+        cm.depthWrite = !cutaway;
       }
 
       // SOC level bar width + color
       for (const bar of socBarMeshes) {
         bar.scale.x = Math.max(0.06, soc);
         const bm = bar.material as THREE.MeshStandardMaterial;
-        bm.color.set(soc < 0.2 ? '#dc2626' : signals.isCharging > 0.5 ? '#2563eb' : '#0d9488');
+        bm.color.set(soc < 0.2 ? '#dc2626' : charging ? '#2563eb' : '#0d9488');
         bm.emissive.copy(bm.color);
       }
 
       // Outer shroud solid when NOT cutaway, translucent glass when cutaway
-      shroudMat.opacity = THREE.MathUtils.damp(shroudMat.opacity, cutaway ? 0.14 : 0.72, 6, dt);
+      shroudMat.opacity = THREE.MathUtils.damp(shroudMat.opacity, cutaway ? 0.12 : 0.72, 6, dt);
       shroudMat.depthWrite = !cutaway;
 
       coolGroup.children.forEach((c) => {
@@ -734,6 +767,11 @@ function buildBattery(tex: ProceduralTextureSet): SceneHandle {
           m.color.set(coolFault ? '#dc2626' : '#0ea5e9');
         }
       });
+
+      busPulses.forEach((d) => (d.mesh.material as THREE.MeshBasicMaterial).color.set(charging ? '#2563eb' : '#0d9488'));
+      updateCurveFlowDots(busPulses, elapsedSec, 0.45, showFlows, charging ? -1 : 1);
+      updateCurveFlowDots(coolDotsF, elapsedSec, coolFault ? 0.08 : 0.42, showFlows);
+      updateCurveFlowDots(coolDotsB, elapsedSec, coolFault ? 0.08 : 0.42, showFlows);
     },
   };
 }
@@ -1058,6 +1096,14 @@ function buildHydro(tex: ProceduralTextureSet): SceneHandle {
   );
   genStator.position.set(0, 1.0, 0);
   runnerPivot.add(genStator);
+  // Spiral scroll case & torque shaft coupler inside powerhouse
+  const scrollCase = new THREE.Mesh(
+    new THREE.TorusGeometry(0.76, 0.2, 12, 28),
+    new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.75, roughness: 0.34, transparent: true, opacity: 0.55 }),
+  );
+  scrollCase.rotation.x = Math.PI / 2;
+  scrollCase.position.set(3.4, 0.96, 0);
+  houseGroup.add(scrollCase);
   houseGroup.add(runnerPivot);
   tagPart(houseGroup, 'turbine-house', pickables);
   group.add(houseGroup);
@@ -1071,7 +1117,7 @@ function buildHydro(tex: ProceduralTextureSet): SceneHandle {
   tailrace.userData.noHighlight = true;
   group.add(tailrace);
 
-  // Animated flow spheres along penstock
+  // Animated flow spheres along penstock & tailrace discharge
   const flowDots: THREE.Mesh[] = [];
   for (let i = 0; i < 8; i++) {
     const d = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 12), new THREE.MeshBasicMaterial({ color: '#38bdf8' }));
@@ -1079,6 +1125,12 @@ function buildHydro(tex: ProceduralTextureSet): SceneHandle {
     group.add(d);
     flowDots.push(d);
   }
+  const tailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(3.4, 0.82, 0),
+    new THREE.Vector3(3.85, 0.26, 0),
+    new THREE.Vector3(6.2, 0.24, 0),
+  ]);
+  const tailDots = createCurveFlowDots(group, tailCurve, 5, '#7dd3fc', 0.11);
 
   const setHighlight = makeHighlightHelper(group);
 
@@ -1115,6 +1167,7 @@ function buildHydro(tex: ProceduralTextureSet): SceneHandle {
           (d.material as THREE.MeshBasicMaterial).color.set(hammer ? '#ef4444' : blocked ? '#f59e0b' : '#38bdf8');
         }
       }
+      updateCurveFlowDots(tailDots, elapsedSec, flowSpeed * 1.1, showFlows);
     },
   };
 }
@@ -1173,6 +1226,14 @@ function buildHeatPump(tex: ProceduralTextureSet): SceneHandle {
   );
   motorCore.position.set(0, 0.8, 0.55);
   compGroup.add(motorCore);
+  // Orbiting internal scroll vane visible during cutaway
+  const scrollRotor = new THREE.Mesh(
+    new THREE.TorusGeometry(0.24, 0.06, 10, 18),
+    new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.9, roughness: 0.2 }),
+  );
+  scrollRotor.rotation.x = Math.PI / 2;
+  scrollRotor.position.set(0, 1.32, 0.55);
+  compGroup.add(scrollRotor);
   tagPart(compGroup, 'compressor', pickables);
   group.add(compGroup);
 
@@ -1247,6 +1308,14 @@ function buildHeatPump(tex: ProceduralTextureSet): SceneHandle {
     flowSpheres.push(sp);
   }
 
+  // Hydronic supply/return & outdoor air inlet flow dots
+  const airInCurve = new THREE.LineCurve3(new THREE.Vector3(-4.6, 1.25, 0), new THREE.Vector3(-3.15, 1.25, 0));
+  const hydroOutCurve = new THREE.LineCurve3(new THREE.Vector3(2.3, 2.2, 0.4), new THREE.Vector3(2.3, 3.6, 0.4));
+  const hydroRetCurve = new THREE.LineCurve3(new THREE.Vector3(2.3, 3.6, -0.4), new THREE.Vector3(2.3, 2.2, -0.4));
+  const airDots = createCurveFlowDots(group, airInCurve, 4, '#2dd4bf', 0.07);
+  const hydroOutDots = createCurveFlowDots(group, hydroOutCurve, 3, '#ef4444', 0.075);
+  const hydroRetDots = createCurveFlowDots(group, hydroRetCurve, 3, '#2563eb', 0.075);
+
   const setHighlight = makeHighlightHelper(group);
 
   return {
@@ -1257,6 +1326,8 @@ function buildHeatPump(tex: ProceduralTextureSet): SceneHandle {
     setHighlight,
     update: (signals, elapsedSec, dt, cutaway, showFlows) => {
       fanPivot.rotation.x += dt * 4.5;
+      scrollRotor.position.x = Math.cos(elapsedSec * 14) * 0.08;
+      scrollRotor.position.z = 0.55 + Math.sin(elapsedSec * 14) * 0.08;
       const frost = (signals.frostActive ?? 0) > 0.5;
       evapMat.color.lerp(_color.set(frost ? '#e2e8f0' : '#0d9488'), Math.min(1, dt * 4));
 
@@ -1275,6 +1346,9 @@ function buildHeatPump(tex: ProceduralTextureSet): SceneHandle {
           (sp.material as THREE.MeshBasicMaterial).color.set(isHot ? '#ef4444' : '#0ea5e9');
         }
       }
+      updateCurveFlowDots(airDots, elapsedSec, 0.75, showFlows);
+      updateCurveFlowDots(hydroOutDots, elapsedSec, 0.55, showFlows);
+      updateCurveFlowDots(hydroRetDots, elapsedSec, 0.55, showFlows);
     },
   };
 }
@@ -1950,5 +2024,51 @@ export function buildEnergySystemScene(id: SystemId, tex: ProceduralTextureSet):
       return buildSteamPlant(tex);
     case 'fuel-cell':
       return buildFuelCell(tex);
+    // Renewables (Phases 3–4)
+    case 'wind-farm':
+      return buildWindFarm(tex);
+    case 'csp':
+      return buildCSP(tex);
+    case 'geothermal':
+      return buildGeothermal(tex);
+    case 'tidal':
+      return buildTidal(tex);
+    case 'wave':
+      return buildWave(tex);
+    case 'biomass':
+      return buildBiomass(tex);
+    // Thermal & Nuclear (Phases 3–5)
+    case 'gas-turbine':
+      return buildGasTurbine(tex);
+    case 'ic-engine':
+      return buildICEngine(tex);
+    case 'chp-orc':
+      return buildChpOrc(tex);
+    case 'nuclear':
+      return buildNuclear(tex);
+    case 'fusion':
+      return buildFusion(tex);
+    // Storage & Fuels (Phases 2–4)
+    case 'pumped-hydro':
+      return buildPumpedHydro(tex);
+    case 'flywheel':
+      return buildFlywheel(tex);
+    case 'supercapacitor':
+      return buildSupercapacitor(tex);
+    case 'thermal-storage':
+      return buildThermalStorage(tex);
+    case 'flow-battery':
+      return buildFlowBattery(tex);
+    case 'synfuels':
+      return buildSynfuels(tex);
+    // Networks, Conversion & Demand (Phases 3–5)
+    case 'transmission-grid':
+      return buildTransmissionGrid(tex);
+    case 'building-ev':
+      return buildBuildingEv(tex);
+    case 'district-heating':
+      return buildDistrictHeating(tex);
+    case 'energy-planning':
+      return buildEnergyPlanning(tex);
   }
 }

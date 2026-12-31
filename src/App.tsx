@@ -5,6 +5,8 @@
 
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Eye,
   PanelRightClose,
@@ -101,8 +103,34 @@ export default function App() {
   const [baselineSnapshot, setBaselineSnapshot] = useState<SavedRunSnapshot | null>(() => loadStoredBaseline());
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
 
   const activeModule = SYSTEM_MODULES[systemId];
+
+  const groupedSystems = useMemo(() => {
+    const order = [
+      'Renewable generation',
+      'Thermal and nuclear',
+      'Storage and fuels',
+      'Networks, conversion and demand',
+    ] as const;
+    return order.map((family) => ({
+      family,
+      items: SYSTEM_LIST.filter((s) => s.family === family),
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocClick);
+    return () => window.removeEventListener('mousedown', onDocClick);
+  }, [switcherOpen]);
 
   // Initial synchronous snapshot before first worker message arrives (zero blank frame)
   const initialSnapshot = useMemo<PhysicsSnapshot>(() => {
@@ -432,34 +460,97 @@ export default function App() {
 
               {/* Top-left unboxed system readout + quick switcher */}
               <div className="pointer-events-none absolute top-4 left-4 right-4 z-10 flex flex-wrap items-start justify-between gap-3">
-                <div className="pointer-events-auto max-w-lg rounded-md border border-slate-200/90 bg-white/92 px-3.5 py-2.5 shadow-sm">
-                  <div className="text-[11px] text-slate-500">
+                <div ref={switcherRef} className="pointer-events-auto relative rounded-md border border-slate-200/90 bg-white/95 px-3 py-2 shadow-sm">
+                  <div className="text-[11px] text-slate-500 whitespace-nowrap">
                     <span>{activeModule.family}</span>
                     <span aria-hidden="true"> · </span>
                     <span className="font-medium text-slate-700">{currentOutput.operatingState}</span>
                   </div>
-                  <h1 className="text-base font-semibold leading-snug text-slate-900">
-                    {activeModule.name}
-                  </h1>
-                  <div className="mt-2 flex flex-wrap items-center gap-1">
-                    {SYSTEM_LIST.map((sys) => {
-                      const active = sys.id === systemId;
-                      return (
-                        <button
-                          key={sys.id}
-                          type="button"
-                          onClick={() => handleSelectSystem(sys.id)}
-                          className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                            active
-                              ? 'bg-blue-700 text-white'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-                          }`}
-                        >
-                          {sys.shortName}
-                        </button>
-                      );
-                    })}
+                  <div className="mt-0.5 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSwitcherOpen((o) => !o)}
+                      className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-sm font-semibold text-slate-900 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                      aria-expanded={switcherOpen}
+                      aria-haspopup="listbox"
+                    >
+                      <span>{activeModule.name}</span>
+                      <ChevronDown className={`h-3.5 w-3.5 text-slate-500 transition-transform ${switcherOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                    <div className="flex items-center gap-0.5 border-l border-slate-200 pl-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idx = SYSTEM_LIST.findIndex((s) => s.id === systemId);
+                          const prev = SYSTEM_LIST[(idx - 1 + SYSTEM_LIST.length) % SYSTEM_LIST.length];
+                          handleSelectSystem(prev.id);
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                        title="Previous system"
+                        aria-label="Previous system"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="font-mono text-[10.5px] tabular-nums text-slate-400">
+                        {SYSTEM_LIST.findIndex((s) => s.id === systemId) + 1}/{SYSTEM_LIST.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idx = SYSTEM_LIST.findIndex((s) => s.id === systemId);
+                          const next = SYSTEM_LIST[(idx + 1) % SYSTEM_LIST.length];
+                          handleSelectSystem(next.id);
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                        title="Next system"
+                        aria-label="Next system"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
+
+                  {switcherOpen && (
+                    <div
+                      role="listbox"
+                      className="lab-scroll absolute top-full left-0 mt-1.5 max-h-[68vh] w-80 overflow-y-auto rounded-md border border-slate-200 bg-white p-2 shadow-lg z-30"
+                    >
+                      {groupedSystems.map((grp) => (
+                        <div key={grp.family} className="mb-2 last:mb-0">
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            {grp.family} ({grp.items.length})
+                          </div>
+                          <div className="flex flex-col">
+                            {grp.items.map((sys) => {
+                              const active = sys.id === systemId;
+                              return (
+                                <button
+                                  key={sys.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={active}
+                                  onClick={() => {
+                                    handleSelectSystem(sys.id);
+                                    setSwitcherOpen(false);
+                                  }}
+                                  className={`flex items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-blue-700 font-semibold text-white'
+                                      : 'text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span className="truncate">{sys.name}</span>
+                                  <span className={`ml-2 font-mono text-[10px] shrink-0 ${active ? 'text-blue-100' : 'text-slate-400'}`}>
+                                    {sys.shortName}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Top-right viewport view toggles */}
