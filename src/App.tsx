@@ -32,6 +32,7 @@ import { LibraryView } from './components/LibraryView';
 import { OnboardingTour } from './components/OnboardingTour';
 import { UrjaLabLogo } from './components/UrjaLabLogo';
 import { ValidationView } from './components/ValidationView';
+import { decodeTopologyHash } from './physics/builderDispatch';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
 import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
 import { SYSTEM_FLOW_STAGES } from './physics/flowStages';
@@ -81,6 +82,7 @@ function decodeHashState(): { systemId: SystemId; params?: Record<string, number
 
 export default function App() {
   const initialHash = useMemo(() => decodeHashState(), []);
+  const initialBuilderTopo = useMemo(() => decodeTopologyHash(window.location.hash), []);
   const initialSystemId: SystemId = initialHash?.systemId ?? 'wind';
   const initialParams = useMemo(
     () => ({
@@ -90,7 +92,9 @@ export default function App() {
     [initialHash, initialSystemId],
   );
 
-  const [view, setView] = useState<ViewMode>(initialHash ? 'lab' : 'landing');
+  const [view, setView] = useState<ViewMode>(
+    initialBuilderTopo ? 'builder' : initialHash ? 'lab' : 'landing',
+  );
   const [systemId, setSystemId] = useState<SystemId>(initialSystemId);
   const [params, setParams] = useState<Record<string, number>>(initialParams);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('controls');
@@ -495,6 +499,7 @@ export default function App() {
 
         {view === 'builder' && (
           <BuilderView
+            initialTopology={initialBuilderTopo}
             onOpenSystemInLab={(id, nextParams) =>
               handleSelectSystemAndParams(id, nextParams ?? getDefaultParams(id))
             }

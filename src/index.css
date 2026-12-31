@@ -107,3 +107,27 @@ input[type="range"].lab-slider.out-of-range::-moz-range-thumb {
     transition-duration: 0.01ms !important;
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .urja-print-root,
+  .urja-print-root * {
+    visibility: visible;
+  }
+  .urja-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .urja-no-print {
+    display: none !important;
+  }
+}

@@ -1,9 +1,11 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUpRight,
   Bookmark,
   Copy,
   Download,
+  FileText,
   FolderOpen,
   Grid,
   LayoutGrid,
@@ -13,6 +15,8 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  Share2,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -22,6 +26,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  applyAutoSizingSuggestions,
+  computeAutoSizingSuggestions,
+  encodeTopologyHash,
+  getProfiledNodeParams,
+  getWeatherProfile,
+  simulateBuilder24h,
+  WeatherProfileId,
+} from '../physics/builderDispatch';
 import {
   autoLayoutTopology,
   canConnectPorts,
@@ -41,9 +54,13 @@ import {
   SavedBuilderTopology,
 } from '../physics/storage';
 import { PortDef, PortType, SystemId } from '../physics/types';
+import { BuilderCompareModal } from './BuilderCompareModal';
+import { BuilderDispatchDock } from './BuilderDispatchDock';
+import { BuilderReportModal } from './BuilderReportModal';
 
 interface BuilderViewProps {
   onOpenSystemInLab: (systemId: SystemId, params?: Record<string, number>) => void;
+  initialTopology?: SavedBuilderTopology | null;
 }
 
 interface SnapshotState {
@@ -78,13 +95,14 @@ function downloadFile(content: string, filename: string, mime: string) {
   URL.revokeObjectURL(link.href);
 }
 
-export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
-  const [topologyName, setTopologyName] = useState(STARTER_BLUEPRINTS[0].name);
+export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewProps) {
+  const seedTopo = initialTopology ?? STARTER_BLUEPRINTS[0];
+  const [topologyName, setTopologyName] = useState(seedTopo.name);
   const [nodes, setNodes] = useState<BuilderNodeRecord[]>(() =>
-    STARTER_BLUEPRINTS[0].nodes.map((n) => ({ ...n, params: { ...n.params } })),
+    seedTopo.nodes.map((n) => ({ ...n, params: { ...n.params } })),
   );
   const [edges, setEdges] = useState<BuilderEdgeRecord[]>(() =>
-    STARTER_BLUEPRINTS[0].edges.map((e) => ({ ...e })),
+    seedTopo.edges.map((e) => ({ ...e })),
   );
   const [savedTopologies, setSavedTopologies] = useState<SavedBuilderTopology[]>(() => loadSavedTopologies());
 
@@ -92,7 +110,7 @@ export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
   const [undoStack, setUndoStack] = useState<SnapshotState[]>([]);
   const [redoStack, setRedoStack] = useState<SnapshotState[]>([]);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(STARTER_BLUEPRINTS[0].nodes[0]?.id ?? null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(seedTopo.nodes[0]?.id ?? null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'selection' | 'network'>('selection');
 
@@ -106,13 +124,59 @@ export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
   const [animateFlows, setAnimateFlows] = useState(true);
   const [zoom, setZoom] = useState(1);
 
+  // 24-hour weather & demand dispatch state
+  const [profileId, setProfileId] = useState<WeatherProfileId>('summer-peak');
+  const [dispatchHour, setDispatchHour] = useState(12);
+  const [dispatchPlaying, setDispatchPlaying] = useState(false);
+  const [dispatchSpeed, setDispatchSpeed] = useState<1 | 2 | 4>(1);
+  const [dispatchDockOpen, setDispatchDockOpen] = useState(true);
+
+  // Compare & Report modals
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ nodeId: string; dx: number; dy: number; pushedHistory: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const network = useMemo(() => evaluateBuilderNetwork(nodes, edges), [nodes, edges]);
+  const weatherProfile = useMemo(() => getWeatherProfile(profileId), [profileId]);
+  const dispatchSim = useMemo(
+    () => simulateBuilder24h(nodes, edges, profileId),
+    [edges, nodes, profileId],
+  );
+  const currentHourPoint = dispatchSim.hourly[Math.max(0, Math.min(23, Math.floor(dispatchHour)))];
+
+  const effectiveNodes = useMemo(
+    () =>
+      nodes.map((n) => ({
+        ...n,
+        params: getProfiledNodeParams(n, weatherProfile, dispatchHour, currentHourPoint),
+      })),
+    [currentHourPoint, dispatchHour, nodes, weatherProfile],
+  );
+
+  const network = useMemo(
+    () => evaluateBuilderNetwork(effectiveNodes, edges),
+    [edges, effectiveNodes],
+  );
+  const autoSizeSuggestions = useMemo(
+    () => computeAutoSizingSuggestions(nodes, edges, evaluateBuilderNetwork(nodes, edges)),
+    [edges, nodes],
+  );
+
   const selectedNode = nodes.find((n) => n.id === selectedNodeId) ?? null;
   const selectedEdge = edges.find((e) => e.id === selectedEdgeId) ?? null;
+
+  // Live 24-hour playback timer
+  useEffect(() => {
+    if (!dispatchPlaying) return;
+    const ms = dispatchSpeed === 4 ? 380 : dispatchSpeed === 2 ? 750 : 1400;
+    const id = window.setInterval(() => {
+      setDispatchHour((h) => (h + 1) % 24);
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [dispatchPlaying, dispatchSpeed]);
 
   const pushHistory = useCallback((curNodes: BuilderNodeRecord[], curEdges: BuilderEdgeRecord[]) => {
     setUndoStack((prev) => [
@@ -395,6 +459,39 @@ export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
 
+  const handleShareBuild = async () => {
+    const topo: SavedBuilderTopology = {
+      id: `shared-${Date.now()}`,
+      name: topologyName,
+      description: `${nodes.length} blocks · ${edges.length} links`,
+      updatedAt: 'Shared',
+      nodes,
+      edges,
+    };
+    const hash = encodeTopologyHash(topo);
+    const url = `${window.location.origin}${window.location.pathname}${hash}`;
+    window.history.replaceState(null, '', hash);
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareFeedback('Copied!');
+      showNotice('info', 'Copied shareable Builder URL to clipboard');
+    } catch {
+      setShareFeedback('URL Ready');
+      showNotice('info', 'Updated browser URL with shareable build link');
+    }
+    window.setTimeout(() => setShareFeedback(null), 2200);
+  };
+
+  const handleApplyAutoSizing = (singleId?: string) => {
+    const target = singleId
+      ? autoSizeSuggestions.filter((s) => s.id === singleId)
+      : autoSizeSuggestions;
+    if (target.length === 0) return;
+    pushHistory(nodes, edges);
+    setNodes((prev) => applyAutoSizingSuggestions(prev, target));
+    showNotice('info', `Applied ${target.length} auto-sizing adjustment${target.length > 1 ? 's' : ''}`);
+  };
+
   const handleExportCsv = () => {
     const csv = generateNetworkCsv(topologyName, nodes, edges, network);
     const slug = topologyName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'build';
@@ -595,6 +692,33 @@ export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setCompareOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+            title="Compare two saved builds side by side"
+          >
+            <ArrowLeftRight className="h-3 w-3" />
+            Compare
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+            title="Open printable summary report"
+          >
+            <FileText className="h-3 w-3" />
+            Report
+          </button>
+          <button
+            type="button"
+            onClick={handleShareBuild}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+            title="Copy shareable URL link for this custom build"
+          >
+            <Share2 className="h-3 w-3" />
+            {shareFeedback ?? 'Share'}
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
@@ -1470,6 +1594,52 @@ export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
                   </div>
                 </div>
 
+                {/* Auto-Sizing Advisor */}
+                <div className="border-t border-slate-200 pt-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800">
+                      <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+                      Auto-Sizing Advisor
+                    </span>
+                    {autoSizeSuggestions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyAutoSizing()}
+                        className="rounded bg-blue-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-800 cursor-pointer"
+                      >
+                        Fix All ({autoSizeSuggestions.length})
+                      </button>
+                    )}
+                  </div>
+                  {autoSizeSuggestions.length === 0 ? (
+                    <div className="rounded border border-teal-200 bg-teal-50 px-2.5 py-2 text-[10.5px] text-teal-900">
+                      Every connected block is well sized for current flows.
+                    </div>
+                  ) : (
+                    autoSizeSuggestions.map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded border border-blue-200 bg-blue-50/50 px-2.5 py-2 text-[10.5px] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">{s.nodeLabel}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleApplyAutoSizing(s.id)}
+                            className="rounded border border-blue-300 bg-white px-1.5 py-0.5 text-[9.5px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+                          >
+                            Apply
+                          </button>
+                        </div>
+                        <div className="font-mono text-[10px] text-blue-900">
+                          {s.paramLabel}: {s.currentValue} → <strong>{s.suggestedValue} {s.unit}</strong>
+                        </div>
+                        <div className="text-[10px] leading-snug text-slate-600">{s.reason}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
                 {/* Diagnostics & Warnings */}
                 <div className="border-t border-slate-200 pt-3 space-y-1.5">
                   <div className="text-xs font-semibold text-slate-800">
@@ -1569,6 +1739,52 @@ export function BuilderView({ onOpenSystemInLab }: BuilderViewProps) {
           </div>
         </aside>
       </div>
+
+      {/* Collapsible 24-Hour Weather & Demand Dispatch Dock */}
+      <BuilderDispatchDock
+        open={dispatchDockOpen}
+        onToggleOpen={() => setDispatchDockOpen((o) => !o)}
+        profileId={profileId}
+        onProfileChange={setProfileId}
+        simulation={dispatchSim}
+        hour={dispatchHour}
+        onHourChange={setDispatchHour}
+        playing={dispatchPlaying}
+        onTogglePlay={() => setDispatchPlaying((p) => !p)}
+        speed={dispatchSpeed}
+        onSpeedChange={setDispatchSpeed}
+      />
+
+      {/* Side-by-Side Build Comparison Modal */}
+      {compareOpen && (
+        <BuilderCompareModal
+          currentTopology={{
+            id: '__current__',
+            name: topologyName,
+            description: `${nodes.length} blocks · ${edges.length} links`,
+            updatedAt: 'Current',
+            nodes,
+            edges,
+          }}
+          availableTopologies={[...STARTER_BLUEPRINTS, ...savedTopologies]}
+          initialProfileId={profileId}
+          onLoadTopology={handleLoadTopology}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
+
+      {/* Printable Engineering Summary Report Modal */}
+      {reportOpen && (
+        <BuilderReportModal
+          name={topologyName}
+          nodes={nodes}
+          edges={edges}
+          network={network}
+          simulation={dispatchSim}
+          suggestions={autoSizeSuggestions}
+          onClose={() => setReportOpen(false)}
+        />
+      )}
     </div>
   );
 }
