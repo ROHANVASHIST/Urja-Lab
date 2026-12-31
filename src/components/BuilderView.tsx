@@ -652,19 +652,19 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   return (
     <div className="flex h-full w-full flex-col bg-[#f4f6f9] overflow-hidden">
       {/* Top Builder CAD Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <input
             type="text"
             value={topologyName}
             onChange={(e) => setTopologyName(e.target.value)}
             aria-label="Custom system topology name"
-            className="w-48 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+            className="w-48 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 transition-colors focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
           />
           <button
             type="button"
             onClick={handleSaveTopology}
-            className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 cursor-pointer whitespace-nowrap"
           >
             <Bookmark className="h-3.5 w-3.5" />
             Save

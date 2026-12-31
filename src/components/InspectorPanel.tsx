@@ -90,7 +90,7 @@ export function InspectorPanel({
   return (
     <aside className="flex h-full w-full flex-col border-l border-slate-200 bg-white lg:w-[392px] lg:shrink-0">
       {/* Tab switcher */}
-      <div className="flex items-center border-b border-slate-200 px-3 pt-2" role="tablist" aria-label="Inspector sections">
+      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/60 px-3 pt-2" role="tablist" aria-label="Inspector sections">
         {tabs.map((t) => {
           const active = tab === t.id;
           return (
@@ -100,7 +100,7 @@ export function InspectorPanel({
               role="tab"
               aria-selected={active}
               onClick={() => onTabChange(t.id)}
-              className={`relative mr-4 pb-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30 rounded-t ${
+              className={`relative px-1.5 pb-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30 rounded-t ${
                 active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
@@ -108,7 +108,7 @@ export function InspectorPanel({
               {t.id === 'faults' && activeFaults.length > 0 && (
                 <span className="ml-1 font-mono text-[10px] text-amber-700">({activeFaults.length})</span>
               )}
-              {active && <span className="absolute right-0 bottom-0 left-0 h-[2px] bg-blue-700" />}
+              {active && <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-t-full bg-blue-700" />}
             </button>
           );
         })}
@@ -118,7 +118,7 @@ export function InspectorPanel({
       <div className="lab-scroll flex-1 overflow-y-auto px-4 py-4">
         {/* Out-of-range / Fault Warning Banner (always visible if triggered) */}
         {output.warnings.length > 0 && (
-          <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             {output.warnings.map((w) => (
               <div key={w.code} className="flex items-start gap-2 py-0.5">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
@@ -128,32 +128,50 @@ export function InspectorPanel({
           </div>
         )}
 
-        {/* Headline Metric Strip (2x2 clean grid) */}
-        <div className="mb-4 grid grid-cols-2 gap-x-4 gap-y-3 border-b border-slate-200 pb-4">
-          {output.headline.map((m) => (
-            <div key={m.id}>
-              <div className="text-[11px] font-medium text-slate-500">{m.label}</div>
-              <div className="mt-0.5 flex items-baseline gap-1">
-                <span
-                  className={`font-mono text-lg font-semibold tabular-nums tracking-tight ${
-                    m.tone === 'primary'
-                      ? 'text-blue-700'
-                      : m.tone === 'danger'
-                        ? 'text-red-700'
-                        : m.tone === 'warning'
-                          ? 'text-amber-700'
-                          : m.tone === 'positive'
-                            ? 'text-teal-700'
-                            : 'text-slate-900'
-                  }`}
-                >
-                  {m.value.toFixed(m.precision ?? 2)}
-                </span>
-                {m.unit !== '—' && <span className="font-mono text-[11px] text-slate-500">{m.unit}</span>}
+        {/* Headline Metric Strip (2x2 clean inset tiles with tone accent line) */}
+        <div className="mb-4 grid grid-cols-2 gap-2.5">
+          {output.headline.map((m) => {
+            const accent =
+              m.tone === 'primary'
+                ? '#1d4ed8'
+                : m.tone === 'danger'
+                  ? '#dc2626'
+                  : m.tone === 'warning'
+                    ? '#d97706'
+                    : m.tone === 'positive'
+                      ? '#0d9488'
+                      : '#94a3b8';
+            return (
+              <div
+                key={m.id}
+                className="overflow-hidden rounded-lg border border-slate-200/90 bg-gradient-to-b from-white to-slate-50/80 shadow-2xs"
+              >
+                <div className="h-[2px] w-full" style={{ backgroundColor: accent, opacity: 0.78 }} aria-hidden="true" />
+                <div className="px-3 py-2.5">
+                  <div className="truncate text-[10.5px] font-medium text-slate-500">{m.label}</div>
+                  <div className="mt-0.5 flex items-baseline gap-1">
+                    <span
+                      className={`font-mono text-lg font-bold tabular-nums tracking-tight ${
+                        m.tone === 'primary'
+                          ? 'text-blue-700'
+                          : m.tone === 'danger'
+                            ? 'text-red-700'
+                            : m.tone === 'warning'
+                              ? 'text-amber-700'
+                              : m.tone === 'positive'
+                                ? 'text-teal-700'
+                                : 'text-slate-900'
+                      }`}
+                    >
+                      {m.value.toFixed(m.precision ?? 2)}
+                    </span>
+                    {m.unit !== '—' && <span className="font-mono text-[10.5px] text-slate-500">{m.unit}</span>}
+                  </div>
+                  {m.secondary && <div className="truncate text-[10px] text-slate-500 tabular-nums">{m.secondary}</div>}
+                </div>
               </div>
-              {m.secondary && <div className="text-[10.5px] text-slate-500 tabular-nums">{m.secondary}</div>}
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* TAB 1: CONTROLS */}

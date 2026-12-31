@@ -250,7 +250,7 @@ export function LandingPage({
   return (
     <div className="lab-scroll min-h-screen w-full overflow-y-auto bg-[#f4f6f9] text-slate-900">
       {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-slate-200 bg-white px-6">
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-slate-200/85 bg-white/90 px-6 backdrop-blur-md">
         <div className="shrink-0 whitespace-nowrap">
           <UrjaLabLogo size={28} />
         </div>
@@ -305,15 +305,10 @@ export function LandingPage({
         </div>
       </header>
 
-      {/* Hero Split Section with Architectural CAD Grid + Interactive Particle Energy Flow Canvas */}
+      {/* Hero Split Section with Atmospheric Studio CAD Grid + Interactive Particle Energy Flow Canvas */}
       <section
         ref={heroSectionRef}
-        className="relative overflow-hidden border-b border-slate-200 bg-[#f4f6f9]"
-        style={{
-          backgroundImage:
-            'linear-gradient(to right, rgba(148,163,184,0.11) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.11) 1px, transparent 1px)',
-          backgroundSize: '48px 48px',
-        }}
+        className="cad-hero-surface relative overflow-hidden border-b border-slate-200/90"
       >
         <HeroEnergyFlowCanvas
           containerRef={heroSectionRef}
@@ -410,7 +405,7 @@ export function LandingPage({
                 </div>
               </div>
 
-              {/* Live Rotating System Preview Carousel Control Deck */}
+                {/* Live Rotating System Preview Carousel Control Deck */}
               <div
                 onMouseEnter={() => setHoverPaused(true)}
                 onMouseLeave={() => setHoverPaused(false)}
@@ -419,7 +414,7 @@ export function LandingPage({
                   if (e.key === 'ArrowRight') stepCarousel(1);
                 }}
                 tabIndex={-1}
-                className="relative mt-6 overflow-hidden rounded-lg border border-slate-200 bg-white/95 p-5 shadow-xs backdrop-blur-[2px]"
+                className="studio-card relative mt-6 overflow-hidden rounded-xl p-5 backdrop-blur-sm"
               >
                 {/* Smooth compositor-only carousel progress bar */}
                 <div className="absolute inset-x-0 top-0 h-[2.5px] bg-slate-100" aria-hidden="true">
@@ -614,7 +609,7 @@ export function LandingPage({
             <div
               onMouseEnter={() => setHoverPaused(true)}
               onMouseLeave={() => setHoverPaused(false)}
-              className="flex flex-col overflow-hidden rounded-lg border border-slate-300 bg-[#eaeff4] shadow-xs lg:col-span-7"
+              className="studio-bezel flex flex-col overflow-hidden rounded-xl border border-slate-300/90 bg-[#eaeff4] lg:col-span-7"
             >
               <div className="relative min-h-[420px] flex-1 w-full sm:min-h-[490px]">
                 <EnergyViewport
@@ -807,7 +802,7 @@ export function LandingPage({
 
         <div className="mt-8 grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* 01. Live Thermal & Stress Cutaways */}
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-6 lg:col-span-7">
+          <div className="studio-card studio-card-hover flex flex-col justify-between rounded-xl p-6 lg:col-span-7">
             <div>
               <div className="text-xs font-mono text-slate-500">01. Spatial inspection</div>
               <h3 className="mt-1.5 text-xl font-semibold text-slate-900">
@@ -863,7 +858,7 @@ export function LandingPage({
           </div>
 
           {/* 02. Typed-Port System Builder */}
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-6 lg:col-span-5">
+          <div className="studio-card studio-card-hover flex flex-col justify-between rounded-xl p-6 lg:col-span-5">
             <div>
               <div className="text-xs font-mono text-slate-500">02. Coupled networks</div>
               <h3 className="mt-1.5 text-xl font-semibold text-slate-900">
@@ -914,7 +909,7 @@ export function LandingPage({
           </div>
 
           {/* 03. Live Techno-Economics, 20-Yr DSCR & Monte Carlo Preview */}
-          <div className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-12">
+          <div className="studio-card rounded-xl p-6 lg:col-span-12">
             <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
               <div className="lg:col-span-4">
                 <div className="text-xs font-mono text-slate-500">03. Project finance & risk</div>
@@ -1057,22 +1052,23 @@ export function LandingPage({
                 key={fam.name}
                 type="button"
                 onClick={() => onEnterLab(fam.sampleId)}
-                className="group flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white text-left transition-colors hover:border-blue-500 cursor-pointer"
+                className="studio-card studio-card-hover group flex flex-col overflow-hidden rounded-xl text-left hover:border-blue-500 cursor-pointer"
               >
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-200">
                   <img
                     src={fam.image}
                     alt={fam.alt}
                     referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]"
                   />
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/55 via-slate-950/15 to-transparent" />
+                  <span className="pointer-events-none absolute bottom-2.5 left-3 font-mono text-[10.5px] font-medium text-white/95">
+                    {fam.count} live models
+                  </span>
                 </div>
                 <div className="flex flex-1 flex-col justify-between p-4">
                   <div>
-                    <div className="text-[11px] font-mono text-slate-500">
-                      {fam.count} live models
-                    </div>
-                    <h3 className="mt-1 text-base font-semibold text-slate-900">
+                    <h3 className="text-base font-semibold text-slate-900">
                       {fam.name}
                     </h3>
                     <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
@@ -1089,17 +1085,23 @@ export function LandingPage({
         </div>
       </section>
 
-      {/* Clean Closing Action Band */}
-      <section className="border-t border-slate-200 bg-[#f4f6f9]">
-        <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-6 px-6 py-12">
+      {/* Crisp Dark Slate Closing Action Band */}
+      <section className="px-6 py-12 bg-[#f4f6f9]">
+        <div
+          className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-6 overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 px-8 py-11 text-white studio-bezel"
+          style={{
+            backgroundImage:
+              'radial-gradient(50% 90% at 90% 10%, rgba(29,78,216,0.28), transparent 65%), radial-gradient(40% 80% at 10% 90%, rgba(13,148,136,0.22), transparent 65%)',
+          }}
+        >
           <div>
             <h2
-              className="text-2xl font-bold tracking-tight text-slate-900"
+              className="text-2xl font-bold tracking-tight text-white sm:text-[26px]"
               style={{ textWrap: 'balance' }}
             >
               Ready to explore an energy system from the inside out?
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1.5 text-sm text-slate-300">
               All simulations, custom builds, weather profiles, and financial runs stay saved locally in your browser.
             </p>
           </div>
@@ -1107,7 +1109,7 @@ export function LandingPage({
             <button
               type="button"
               onClick={() => onEnterLab('wind')}
-              className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer whitespace-nowrap"
             >
               Launch 3D Lab
               <ArrowRight className="h-4 w-4" />
@@ -1115,7 +1117,7 @@ export function LandingPage({
             <button
               type="button"
               onClick={onOpenValidation}
-              className="rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              className="rounded-md border border-slate-700 bg-slate-900/80 px-4 py-2.5 text-sm font-medium text-slate-100 transition-colors hover:border-slate-500 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               Inspect Validation Proofs
             </button>
