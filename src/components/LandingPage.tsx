@@ -34,10 +34,11 @@ import { SystemId } from '../physics/types';
 import { EnergyViewport } from '../scene/EnergyViewport';
 import { OverlayMode } from '../scene/thermalMap';
 import { EnergyCarrier, HeroEnergyFlowCanvas } from './HeroEnergyFlowCanvas';
+import { HeroMiniPreviewCards, MiniPreviewSelection } from './HeroMiniPreviewCards';
 import { UrjaLabLogo } from './UrjaLabLogo';
 
 interface LandingPageProps {
-  onEnterLab: (systemId?: SystemId, initialOverlay?: OverlayMode) => void;
+  onEnterLab: (systemId?: SystemId, initialOverlay?: OverlayMode, initialParams?: Record<string, number>) => void;
   onOpenBuilder: () => void;
   onOpenLibrary: () => void;
   onOpenCompare: () => void;
@@ -109,6 +110,15 @@ export function LandingPage({
     if (!keepAuto) {
       setAutoRotate(false);
     }
+  }, []);
+
+  const handleSyncMiniPreview = useCallback((sel: MiniPreviewSelection) => {
+    setHeroSystemId(sel.systemId);
+    setHeroParams({ ...sel.params });
+    setHoveredName(null);
+    setActiveStageIdx(0);
+    setCarouselProgress(0);
+    setAutoRotate(false);
   }, []);
 
   const stepCarousel = useCallback(
@@ -734,8 +744,15 @@ export function LandingPage({
             </div>
           </div>
 
+          {/* Interactive Mini-Preview Cards for instant parameter testing */}
+          <HeroMiniPreviewCards
+            activeHeroSystemId={heroSystemId}
+            onSyncToHero={handleSyncMiniPreview}
+            onOpenInLab={(sel) => onEnterLab(sel.systemId, overlayMode, sel.params)}
+          />
+
           {/* Subtle interactive canvas carrier legend + 4 crisp proof metrics */}
-          <div className="mt-8 border-t border-slate-200 pt-6">
+          <div className="mt-7 border-t border-slate-200 pt-6">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
               <span>Move cursor across the backdrop to deflect carrier flow lines · click empty canvas to pulse</span>
               <div className="flex items-center gap-4">

@@ -425,9 +425,11 @@ export default function App() {
   if (view === 'landing') {
     return (
       <LandingPage
-        onEnterLab={(targetId, initialOverlay) => {
+        onEnterLab={(targetId, initialOverlay, nextParams) => {
           if (initialOverlay) setOverlayMode(initialOverlay);
-          if (targetId && targetId !== systemId) {
+          if (targetId && nextParams) {
+            handleSelectSystemAndParams(targetId, nextParams);
+          } else if (targetId && targetId !== systemId) {
             handleSelectSystem(targetId);
           } else {
             setView('lab');
