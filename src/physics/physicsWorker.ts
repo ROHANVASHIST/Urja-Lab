@@ -41,7 +41,7 @@ let speed = 1;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
 const MAX_SAMPLES = 120;
-const TICK_MS = 100;
+const TICK_MS = 200;
 
 function resetBuffer(initialOutput: SimulationOutput, t: number) {
   samples = [{ t: Number(t.toFixed(2)), values: initialOutput.channels }];

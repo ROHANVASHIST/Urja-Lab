@@ -261,21 +261,111 @@ export function EnergyViewport({
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.domElement.style.display = 'block';
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.setSize(width, height, false);
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFShadowMap;
-    container.appendChild(renderer.domElement);
+    let renderer: THREE.WebGLRenderer;
+    let scene: THREE.Scene;
+    let envTex: THREE.Texture;
+    let textures: ProceduralTextureSet;
+    let camera: THREE.PerspectiveCamera;
+    let controls: OrbitControls;
+
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.domElement.style.display = 'block';
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.setSize(width, height, false);
+      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      container.appendChild(renderer.domElement);
+
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color('#eaeff4');
+      scene.fog = new THREE.Fog('#eaeff4', 28, 76);
+      rootSceneRef.current = scene;
+
+      // Studio procedural environment map (RoomEnvironment) on EVERY device
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environment = envTex;
+      pmremGenerator.dispose();
+
+      const maxAniso = renderer.capabilities.getMaxAnisotropy();
+      textures = createProceduralTextures(maxAniso);
+      texturesRef.current = textures;
+
+      // Ground CAD Grid Floor extending smoothly into horizon fog
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(140, 140),
+        new THREE.MeshStandardMaterial({
+          map: textures.groundGrid,
+          roughness: 0.92,
+          metalness: 0.02,
+        }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = 0;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // Warm/cool balanced 3-point studio lighting rig
+      const hemi = new THREE.HemisphereLight('#f0f6ff', '#cbd5e1', 1.15);
+      hemi.position.set(0, 30, 0);
+      scene.add(hemi);
+
+      const keyLight = new THREE.DirectionalLight('#fff5e4', 2.05);
+      keyLight.position.set(14, 22, 16);
+      keyLight.castShadow = !isSoftwareGl;
+      keyLight.shadow.mapSize.width = 2048;
+      keyLight.shadow.mapSize.height = 2048;
+      keyLight.shadow.camera.near = 2;
+      keyLight.shadow.camera.far = 60;
+      keyLight.shadow.camera.left = -16;
+      keyLight.shadow.camera.right = 16;
+      keyLight.shadow.camera.top = 16;
+      keyLight.shadow.camera.bottom = -16;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight('#cfe2ff', 0.85);
+      rimLight.position.set(-14, 10, -14);
+      scene.add(rimLight);
+
+      camera = new THREE.PerspectiveCamera(38, width / height, 0.2, 160);
+      camera.position.set(10.5, 9.2, 13.5);
+
+      controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = !isSoftwareGl;
+      controls.dampingFactor = 0.07;
+      controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      controls.minDistance = 2.8;
+      controls.maxDistance = 38;
+      controls.target.set(0, 4.5, 0);
+      controls.update();
+
+      // Mount initial scene
+      const initHandle = buildEnergySystemScene(systemId, textures);
+      scene.add(initHandle.group);
+      sceneHandleRef.current = initHandle;
+      cacheSceneMeshes(initHandle.group);
+      camera.position.set(...initHandle.defaultCameraPos);
+      controls.target.set(...initHandle.defaultTarget);
+      controls.update();
+
+      if (!isSoftwareGl) {
+        renderer.compile(scene, camera);
+      }
+    } catch {
+      setContextLost(true);
+      return;
+    }
 
     const handleLost = (e: Event) => {
       e.preventDefault();
@@ -285,88 +375,10 @@ export function EnergyViewport({
     renderer.domElement.addEventListener('webglcontextlost', handleLost);
     renderer.domElement.addEventListener('webglcontextrestored', handleRestored);
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#eaeff4');
-    scene.fog = new THREE.Fog('#eaeff4', 28, 76);
-    rootSceneRef.current = scene;
-
-    // Studio procedural environment map (RoomEnvironment) on EVERY device
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
-    pmremGenerator.dispose();
-
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const textures = createProceduralTextures(maxAniso);
-    texturesRef.current = textures;
-
-    // Ground CAD Grid Floor extending smoothly into horizon fog
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(140, 140),
-      new THREE.MeshStandardMaterial({
-        map: textures.groundGrid,
-        roughness: 0.92,
-        metalness: 0.02,
-      }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = 0;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
-    // Warm/cool balanced 3-point studio lighting rig
-    const hemi = new THREE.HemisphereLight('#f0f6ff', '#cbd5e1', 1.15);
-    hemi.position.set(0, 30, 0);
-    scene.add(hemi);
-
-    const keyLight = new THREE.DirectionalLight('#fff5e4', 2.05);
-    keyLight.position.set(14, 22, 16);
-    keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
-    keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 60;
-    keyLight.shadow.camera.left = -16;
-    keyLight.shadow.camera.right = 16;
-    keyLight.shadow.camera.top = 16;
-    keyLight.shadow.camera.bottom = -16;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
-    scene.add(keyLight);
-
-    const rimLight = new THREE.DirectionalLight('#cfe2ff', 0.85);
-    rimLight.position.set(-14, 10, -14);
-    scene.add(rimLight);
-
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.2, 160);
-    camera.position.set(10.5, 9.2, 13.5);
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.07;
-    controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 2.8;
-    controls.maxDistance = 38;
-    controls.target.set(0, 4.5, 0);
-    controls.update();
-
     const cancelGoal = () => {
       cameraGoalRef.current = null;
     };
     controls.addEventListener('start', cancelGoal);
-
-    // Mount initial scene
-    const initHandle = buildEnergySystemScene(systemId, textures);
-    scene.add(initHandle.group);
-    sceneHandleRef.current = initHandle;
-    cacheSceneMeshes(initHandle.group);
-    camera.position.set(...initHandle.defaultCameraPos);
-    controls.target.set(...initHandle.defaultTarget);
-    controls.update();
-
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
 
     // Raycasting for click-to-explain, double-click cutout, and cursor-following hover naming
     const raycaster = new THREE.Raycaster();

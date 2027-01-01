@@ -22,17 +22,11 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BuilderView } from './components/BuilderView';
-import { CompareView } from './components/CompareView';
-import { ComponentCutoutModal } from './components/ComponentCutoutModal';
-import { InspectorPanel, InspectorTab } from './components/InspectorPanel';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FaultEventRecord, ReplayFrame } from './components/FaultTransientReplay';
+import type { InspectorTab } from './components/InspectorPanel';
 import { LandingPage } from './components/LandingPage';
-import { LibraryView } from './components/LibraryView';
-import { OnboardingTour } from './components/OnboardingTour';
 import { UrjaLabLogo } from './components/UrjaLabLogo';
-import { ValidationView } from './components/ValidationView';
-import { decodeTopologyHash } from './physics/builderDispatch';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
 import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
 import { SYSTEM_FLOW_STAGES } from './physics/flowStages';
@@ -44,6 +38,7 @@ import {
   persistBaseline,
   persistSavedRuns,
 } from './physics/storage';
+import { decodeTopologyHash } from './physics/topologyHash';
 import {
   ActiveFault,
   SavedRunSnapshot,
@@ -51,8 +46,33 @@ import {
   SystemId,
   TimeSeriesSample,
 } from './physics/types';
-import { EnergyViewport } from './scene/EnergyViewport';
-import { OverlayMode } from './scene/thermalMap';
+import type { OverlayMode } from './scene/thermalMap';
+import { lazyRetry } from './utils/lazyRetry';
+
+const BuilderView = lazyRetry(() =>
+  import('./components/BuilderView').then((m) => ({ default: m.BuilderView })),
+);
+const CompareView = lazyRetry(() =>
+  import('./components/CompareView').then((m) => ({ default: m.CompareView })),
+);
+const ComponentCutoutModal = lazyRetry(() =>
+  import('./components/ComponentCutoutModal').then((m) => ({ default: m.ComponentCutoutModal })),
+);
+const EnergyViewport = lazyRetry(() =>
+  import('./scene/EnergyViewport').then((m) => ({ default: m.EnergyViewport })),
+);
+const InspectorPanel = lazyRetry(() =>
+  import('./components/InspectorPanel').then((m) => ({ default: m.InspectorPanel })),
+);
+const LibraryView = lazyRetry(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView })),
+);
+const OnboardingTour = lazyRetry(() =>
+  import('./components/OnboardingTour').then((m) => ({ default: m.OnboardingTour })),
+);
+const ValidationView = lazyRetry(() =>
+  import('./components/ValidationView').then((m) => ({ default: m.ValidationView })),
+);
 
 type ViewMode = 'landing' | 'lab' | 'builder' | 'library' | 'compare' | 'validation';
 
@@ -166,20 +186,74 @@ export default function App() {
   }, [initialParams, initialSystemId]);
 
   const [snapshot, setSnapshot] = useState<PhysicsSnapshot>(initialSnapshot);
+  const [replayHistory, setReplayHistory] = useState<ReplayFrame[]>(() => [
+    { t: initialSnapshot.simTime, output: initialSnapshot.output, activeFaults: [] },
+  ]);
+  const [faultEvents, setFaultEvents] = useState<FaultEventRecord[]>([]);
+  const [replayIdx, setReplayIdx] = useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState(false);
   const engineRef = useRef<PhysicsEngineClient | null>(null);
 
-  // Spawn dedicated Web Worker physics engine once
+  // Record incoming physics snapshots and fault start/end intervals for 3D transient replay
+  const recordSnapshotForReplay = useCallback((nextSnap: PhysicsSnapshot) => {
+    setReplayHistory((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && Math.abs(last.t - nextSnap.simTime) < 1e-4 && prev.length > 0) {
+        return [...prev.slice(0, -1), { t: nextSnap.simTime, output: nextSnap.output, activeFaults: nextSnap.activeFaults }];
+      }
+      const next = [...prev, { t: nextSnap.simTime, output: nextSnap.output, activeFaults: nextSnap.activeFaults }];
+      return next.length > 240 ? next.slice(next.length - 240) : next;
+    });
+
+    if (nextSnap.activeFaults.length > 0) {
+      const mod = SYSTEM_MODULES[nextSnap.systemId];
+      setFaultEvents((prev) => {
+        let updated = prev;
+        for (const af of nextSnap.activeFaults) {
+          const uid = `${nextSnap.systemId}:${af.id}:${af.startedAt.toFixed(3)}`;
+          if (!updated.some((e) => e.uid === uid)) {
+            const def = mod.faults.find((f) => f.id === af.id);
+            updated = [
+              ...updated.slice(-15),
+              {
+                uid,
+                faultId: af.id,
+                label: def?.label ?? af.id,
+                startedAt: af.startedAt,
+                endsAt: af.endsAt,
+              },
+            ];
+          }
+        }
+        return updated;
+      });
+    }
+  }, []);
+
+  // Spawn dedicated Web Worker physics engine ONLY when in 3D Lab, disposing immediately when leaving
   useEffect(() => {
-    const client = new PhysicsEngineClient(initialSystemId, initialParams);
+    if (view !== 'lab') {
+      if (engineRef.current) {
+        engineRef.current.dispose();
+        engineRef.current = null;
+      }
+      return;
+    }
+
+    const client = new PhysicsEngineClient(systemId, params);
     engineRef.current = client;
 
     const unsubSnap = client.onSnapshot((nextSnap) => {
       setSnapshot(nextSnap);
       setWorkerError(null);
+      recordSnapshotForReplay(nextSnap);
     });
     const unsubErr = client.onError((msg) => {
       setWorkerError(msg);
     });
+
+    client.setPlaying(playing && replayIdx === null);
+    client.setSpeed(speed);
 
     return () => {
       unsubSnap();
@@ -188,12 +262,35 @@ export default function App() {
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  // Smooth transient replay playback loop when user clicks "Replay Trace"
+  useEffect(() => {
+    if (!replayPlaying || replayHistory.length < 2) return;
+    const id = window.setInterval(() => {
+      setReplayIdx((cur) => {
+        const idx = cur ?? 0;
+        if (idx >= replayHistory.length - 1) {
+          setReplayPlaying(false);
+          return null;
+        }
+        return idx + 1;
+      });
+    }, 95);
+    return () => window.clearInterval(id);
+  }, [replayPlaying, replayHistory.length]);
+
+  useEffect(() => {
+    return () => {
+      engineRef.current?.dispose();
+      engineRef.current = null;
+    };
   }, []);
 
-  // Forward play/pause and speed multiplier to the Web Worker
+  // Forward play/pause and speed multiplier to the Web Worker (pause outside lab or during replay scrub)
   useEffect(() => {
-    engineRef.current?.setPlaying(playing);
-  }, [playing]);
+    engineRef.current?.setPlaying(playing && view === 'lab' && replayIdx === null);
+  }, [playing, view, replayIdx]);
 
   useEffect(() => {
     engineRef.current?.setSpeed(speed);
@@ -217,6 +314,21 @@ export default function App() {
       const preset = mod.presets.find((p) => p.id === presetId);
       if (preset) nextParams = { ...nextParams, ...preset.params };
     }
+    const st = mod.createInitialState(nextParams);
+    const res = mod.step(st, nextParams, 0.05, []);
+    setSnapshot({
+      systemId: nextId,
+      simTime: res.nextState.t,
+      output: res.output,
+      activeFaults: [],
+      samples: [{ t: Number(res.nextState.t.toFixed(2)), values: res.output.channels }],
+      solverStepMs: 0,
+      mode: engineRef.current?.usingWorker ? 'worker' : 'fallback',
+    });
+    setReplayHistory([{ t: res.nextState.t, output: res.output, activeFaults: [] }]);
+    setFaultEvents([]);
+    setReplayIdx(null);
+    setReplayPlaying(false);
     setSystemId(nextId);
     setParams(nextParams);
     setSelectedPartId(null);
@@ -228,6 +340,22 @@ export default function App() {
   }, []);
 
   const handleSelectSystemAndParams = useCallback((nextId: SystemId, nextParams: Record<string, number>) => {
+    const mod = SYSTEM_MODULES[nextId];
+    const st = mod.createInitialState(nextParams);
+    const res = mod.step(st, nextParams, 0.05, []);
+    setSnapshot({
+      systemId: nextId,
+      simTime: res.nextState.t,
+      output: res.output,
+      activeFaults: [],
+      samples: [{ t: Number(res.nextState.t.toFixed(2)), values: res.output.channels }],
+      solverStepMs: 0,
+      mode: engineRef.current?.usingWorker ? 'worker' : 'fallback',
+    });
+    setReplayHistory([{ t: res.nextState.t, output: res.output, activeFaults: [] }]);
+    setFaultEvents([]);
+    setReplayIdx(null);
+    setReplayPlaying(false);
     setSystemId(nextId);
     setParams(nextParams);
     setSelectedPartId(null);
@@ -276,6 +404,10 @@ export default function App() {
   };
 
   const handleResetSim = () => {
+    setReplayIdx(null);
+    setReplayPlaying(false);
+    setReplayHistory([]);
+    setFaultEvents([]);
     engineRef.current?.resetSim(params);
   };
 
@@ -295,6 +427,8 @@ export default function App() {
   const handleInjectFault = (faultId: string) => {
     const def = activeModule.faults.find((f) => f.id === faultId);
     if (!def) return;
+    setReplayIdx(null);
+    setReplayPlaying(false);
     setPlaying(true);
     engineRef.current?.injectFault(faultId, def.durationSec);
   };
@@ -417,8 +551,12 @@ export default function App() {
     { id: 'validation', label: 'Validation' },
   ];
 
-  const currentOutput: SimulationOutput = snapshot.output;
-  const activeFaults: ActiveFault[] = snapshot.activeFaults;
+  const replayedFrame =
+    replayIdx !== null && replayHistory[replayIdx] ? replayHistory[replayIdx] : null;
+  const isReplaying = replayedFrame !== null;
+  const currentOutput: SimulationOutput = replayedFrame ? replayedFrame.output : snapshot.output;
+  const activeFaults: ActiveFault[] = replayedFrame ? replayedFrame.activeFaults : snapshot.activeFaults;
+  const displaySimTime = replayedFrame ? replayedFrame.t : snapshot.simTime;
   const primaryFault = activeModule.faults[0];
   const primaryFaultActive = primaryFault && activeFaults.some((f) => f.id === primaryFault.id);
 
@@ -497,6 +635,13 @@ export default function App() {
 
       {/* Main Workspace Area */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        <Suspense
+          fallback={
+            <div className="flex h-full w-full items-center justify-center bg-[#f4f6f9] text-xs font-medium text-slate-500">
+              Loading workspace…
+            </div>
+          }
+        >
         {view === 'library' && (
           <LibraryView activeSystemId={systemId} onOpenSystem={handleSelectSystem} />
         )}
@@ -529,28 +674,36 @@ export default function App() {
           <div className="flex h-full w-full flex-col lg:flex-row">
             {/* 3D Viewport Stage (Unobstructed Center) */}
             <div className="relative min-h-[340px] flex-1 overflow-hidden bg-[#eaeff4]">
-              <EnergyViewport
-                systemId={systemId}
-                parts={activeModule.parts}
-                signals={currentOutput.signals}
-                selectedPartId={selectedPartId}
-                cutaway={cutaway}
-                showFlows={showFlows}
-                playing={playing}
-                overlayMode={overlayMode}
-                activeFaults={activeFaults}
-                warnings={currentOutput.warnings}
-                operatingTone={currentOutput.operatingTone}
-                showHudGauges={showHudGauges}
-                headlineMetrics={currentOutput.headline}
-                resetToken={resetCamToken}
-                focusTarget={focusTarget}
-                onSelectPart={handleSelectPart}
-                onOpenCutout={(pid) => {
-                  setSelectedPartId(pid);
-                  setCutoutPartId(pid);
-                }}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center bg-[#eaeff4] text-xs font-medium text-slate-500">
+                    Initializing 3D CAD viewport…
+                  </div>
+                }
+              >
+                <EnergyViewport
+                  systemId={systemId}
+                  parts={activeModule.parts}
+                  signals={currentOutput.signals}
+                  selectedPartId={selectedPartId}
+                  cutaway={cutaway}
+                  showFlows={showFlows}
+                  playing={playing && !isReplaying}
+                  overlayMode={overlayMode}
+                  activeFaults={activeFaults}
+                  warnings={currentOutput.warnings}
+                  operatingTone={currentOutput.operatingTone}
+                  showHudGauges={showHudGauges}
+                  headlineMetrics={currentOutput.headline}
+                  resetToken={resetCamToken}
+                  focusTarget={focusTarget}
+                  onSelectPart={handleSelectPart}
+                  onOpenCutout={(pid) => {
+                    setSelectedPartId(pid);
+                    setCutoutPartId(pid);
+                  }}
+                />
+              </Suspense>
 
               {/* Top-left unboxed system readout + quick switcher */}
               <div className="pointer-events-none absolute top-4 left-4 right-4 z-10 flex flex-wrap items-start justify-between gap-3">
@@ -855,6 +1008,32 @@ export default function App() {
                   );
                 })()}
 
+                {isReplaying && (
+                  <div className="pointer-events-auto mb-1.5 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50/95 px-3 py-1 text-[11px] font-medium text-amber-950 shadow-sm backdrop-blur-sm">
+                    <span className="font-mono font-semibold tabular-nums">
+                      Replay @ t = {displaySimTime.toFixed(1)}s
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplayPlaying((p) => !p)}
+                      className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                    >
+                      {replayPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                      {replayPlaying ? 'Pause' : 'Play'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReplayPlaying(false);
+                        setReplayIdx(null);
+                      }}
+                      className="rounded bg-slate-900 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Return to Live
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setDockOpen((d) => !d)}
@@ -899,7 +1078,7 @@ export default function App() {
                       title="Reset simulation clock and dynamic states"
                     >
                       <RotateCcw className="h-3 w-3" />
-                      <span className="font-mono text-[11px] tabular-nums">{snapshot.simTime.toFixed(0)}s</span>
+                      <span className="font-mono text-[11px] tabular-nums">{displaySimTime.toFixed(0)}s</span>
                     </button>
 
                     {primaryFault && (
@@ -931,39 +1110,66 @@ export default function App() {
 
             {/* Right Collapsible Inspector Panel */}
             {inspectorOpen && (
-              <InspectorPanel
-                module={activeModule}
-                tab={inspectorTab}
-                onTabChange={setInspectorTab}
-                params={params}
-                onParamChange={handleParamChange}
-                onPresetSelect={handlePresetSelect}
-                onResetParams={handleResetParams}
-                output={currentOutput}
-                samples={snapshot.samples}
-                simTime={snapshot.simTime}
-                selectedPartId={selectedPartId}
-                onSelectPart={handleSelectPart}
-                onOpenCutout={(pid) => {
-                  setSelectedPartId(pid);
-                  setCutoutPartId(pid);
-                }}
-                activeFaults={activeFaults}
-                onInjectFault={handleInjectFault}
-                onClearFaults={() => engineRef.current?.clearFaults()}
-                baselineSnapshot={baselineSnapshot}
-                onSaveBaseline={handlePinCurrent}
-                onClearBaseline={handleClearBaseline}
-                savedRuns={savedRuns}
-                onSaveRun={handleSaveRun}
-                onLoadRun={handleLoadRun}
-                onPinSavedRun={handlePinSavedRun}
-                onDeleteSavedRun={handleDeleteSavedRun}
-                onShareLink={handleShareLink}
-                shareFeedback={shareFeedback}
-                solverMode={snapshot.mode}
-                solverStepMs={snapshot.solverStepMs}
-              />
+              <Suspense fallback={null}>
+                <InspectorPanel
+                  module={activeModule}
+                  tab={inspectorTab}
+                  onTabChange={setInspectorTab}
+                  params={params}
+                  onParamChange={handleParamChange}
+                  onPresetSelect={handlePresetSelect}
+                  onResetParams={handleResetParams}
+                  output={currentOutput}
+                  samples={snapshot.samples}
+                  simTime={displaySimTime}
+                  selectedPartId={selectedPartId}
+                  onSelectPart={handleSelectPart}
+                  onOpenCutout={(pid) => {
+                    setSelectedPartId(pid);
+                    setCutoutPartId(pid);
+                  }}
+                  activeFaults={activeFaults}
+                  onInjectFault={handleInjectFault}
+                  onClearFaults={() => engineRef.current?.clearFaults()}
+                  baselineSnapshot={baselineSnapshot}
+                  onSaveBaseline={handlePinCurrent}
+                  onClearBaseline={handleClearBaseline}
+                  savedRuns={savedRuns}
+                  onSaveRun={handleSaveRun}
+                  onLoadRun={handleLoadRun}
+                  onPinSavedRun={handlePinSavedRun}
+                  onDeleteSavedRun={handleDeleteSavedRun}
+                  onShareLink={handleShareLink}
+                  shareFeedback={shareFeedback}
+                  solverMode={snapshot.mode}
+                  solverStepMs={snapshot.solverStepMs}
+                  replayFrames={replayHistory}
+                  faultEvents={faultEvents}
+                  replayIdx={replayIdx}
+                  replayPlaying={replayPlaying}
+                  onSelectReplayFrame={(idx) => {
+                    setReplayPlaying(false);
+                    setReplayIdx(idx);
+                  }}
+                  onToggleReplayPlay={() => {
+                    if (replayHistory.length < 2) return;
+                    if (replayIdx === null || replayIdx >= replayHistory.length - 1) {
+                      setReplayIdx(0);
+                    }
+                    setReplayPlaying((p) => !p);
+                  }}
+                  onReturnToLive={() => {
+                    setReplayPlaying(false);
+                    setReplayIdx(null);
+                  }}
+                  onClearReplayHistory={() => {
+                    setReplayPlaying(false);
+                    setReplayIdx(null);
+                    setReplayHistory([{ t: snapshot.simTime, output: snapshot.output, activeFaults: snapshot.activeFaults }]);
+                    setFaultEvents([]);
+                  }}
+                />
+              </Suspense>
             )}
 
             {/* Zoomed Interactive Component Cutout Overlay Window */}
@@ -971,32 +1177,37 @@ export default function App() {
               const part = activeModule.parts.find((p) => p.id === cutoutPartId);
               if (!part) return null;
               return (
-                <ComponentCutoutModal
-                  module={activeModule}
-                  part={part}
-                  params={params}
-                  output={currentOutput}
-                  activeFaults={activeFaults}
-                  onParamChange={handleParamChange}
-                  onSelectPart={(pid) => {
-                    setSelectedPartId(pid);
-                    setCutoutPartId(pid);
-                  }}
-                  onClose={() => setCutoutPartId(null)}
-                />
+                <Suspense fallback={null}>
+                  <ComponentCutoutModal
+                    module={activeModule}
+                    part={part}
+                    params={params}
+                    output={currentOutput}
+                    activeFaults={activeFaults}
+                    onParamChange={handleParamChange}
+                    onSelectPart={(pid) => {
+                      setSelectedPartId(pid);
+                      setCutoutPartId(pid);
+                    }}
+                    onClose={() => setCutoutPartId(null)}
+                  />
+                </Suspense>
               );
             })()}
 
             {/* Interactive Lab Onboarding Tour */}
             {tourOpen && (
-              <OnboardingTour
-                stepIndex={tourStep}
-                onStepChange={setTourStep}
-                onFinish={handleFinishTour}
-              />
+              <Suspense fallback={null}>
+                <OnboardingTour
+                  stepIndex={tourStep}
+                  onStepChange={setTourStep}
+                  onFinish={handleFinishTour}
+                />
+              </Suspense>
             )}
           </div>
         )}
+        </Suspense>
       </main>
     </div>
   );

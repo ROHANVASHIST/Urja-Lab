@@ -19,6 +19,7 @@ interface BuilderDispatchDockProps {
   onTogglePlay: () => void;
   speed: 1 | 2 | 4;
   onSpeedChange: (s: 1 | 2 | 4) => void;
+  onAutoSizeZeroDeficit?: () => void;
 }
 
 export function BuilderDispatchDock({
@@ -35,6 +36,7 @@ export function BuilderDispatchDock({
   onTogglePlay,
   speed,
   onSpeedChange,
+  onAutoSizeZeroDeficit,
 }: BuilderDispatchDockProps) {
   const curIdx = Math.max(0, Math.min(23, Math.floor(hour)));
   const pt = simulation.hourly[curIdx];
@@ -164,6 +166,16 @@ export function BuilderDispatchDock({
             >
               <SlidersHorizontal className="h-2.5 w-2.5" />
               Edit Curves
+            </button>
+          )}
+          {onAutoSizeZeroDeficit && simulation.gridImportMWh > 0.01 && (
+            <button
+              type="button"
+              onClick={onAutoSizeZeroDeficit}
+              title={`Current 24h unserved load: ${simulation.gridImportMWh.toFixed(1)} MWh (peak ${simulation.peakDeficitMW.toFixed(1)} MW). Click to inspect & size fleet for zero unserved load.`}
+              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+            >
+              Deficit {simulation.gridImportMWh.toFixed(1)} MWh · Auto-Size
             </button>
           )}
         </div>

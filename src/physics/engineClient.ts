@@ -28,6 +28,8 @@ export class PhysicsEngineClient {
 
   // Fallback state (used only if Worker API is blocked or fails to spawn)
   private fallbackTimer: ReturnType<typeof setInterval> | null = null;
+  private workerWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private workerReady = false;
   private fbSystemId: SystemId = 'wind';
   private fbParams: Record<string, number> = {};
   private fbState: DynamicState | null = null;
@@ -37,9 +39,11 @@ export class PhysicsEngineClient {
   private fbPlaying = true;
   private fbSpeed = 1;
 
-  public readonly usingWorker: boolean;
+  public usingWorker: boolean;
 
   constructor(initialSystemId: SystemId, initialParams: Record<string, number>) {
+    this.fbSystemId = initialSystemId;
+    this.fbParams = { ...initialParams };
     let workerOk = false;
     if (typeof Worker !== 'undefined') {
       try {
@@ -49,6 +53,11 @@ export class PhysicsEngineClient {
         this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
           const msg = event.data;
           if (msg.type === 'SNAPSHOT') {
+            this.workerReady = true;
+            if (this.workerWatchdog !== null) {
+              clearTimeout(this.workerWatchdog);
+              this.workerWatchdog = null;
+            }
             this.emit({
               systemId: msg.systemId,
               simTime: msg.simTime,
@@ -59,11 +68,11 @@ export class PhysicsEngineClient {
               mode: 'worker',
             });
           } else if (msg.type === 'ERROR') {
-            this.errorListeners.forEach((cb) => cb(msg.message));
+            this.switchToFallback();
           }
         };
-        this.worker.onerror = (err) => {
-          this.errorListeners.forEach((cb) => cb(err.message || 'Worker runtime error'));
+        this.worker.onerror = () => {
+          this.switchToFallback();
         };
         workerOk = true;
       } catch {
@@ -75,8 +84,32 @@ export class PhysicsEngineClient {
     this.usingWorker = workerOk;
     if (this.worker) {
       this.post({ type: 'INIT', systemId: initialSystemId, params: initialParams });
+      this.workerWatchdog = setTimeout(() => {
+        if (!this.workerReady && this.worker) {
+          this.switchToFallback();
+        }
+      }, 1200);
     } else {
       this.initFallback(initialSystemId, initialParams);
+    }
+  }
+
+  private switchToFallback() {
+    if (this.workerWatchdog !== null) {
+      clearTimeout(this.workerWatchdog);
+      this.workerWatchdog = null;
+    }
+    if (this.worker) {
+      try {
+        this.worker.terminate();
+      } catch {
+        // ignore
+      }
+      this.worker = null;
+    }
+    this.usingWorker = false;
+    if (!this.fbState) {
+      this.initFallback(this.fbSystemId, this.fbParams);
     }
   }
 
@@ -91,6 +124,8 @@ export class PhysicsEngineClient {
   }
 
   public setSystem(systemId: SystemId, params: Record<string, number>) {
+    this.fbSystemId = systemId;
+    this.fbParams = { ...params };
     if (this.worker) {
       this.post({ type: 'SET_SYSTEM', systemId, params });
     } else {
@@ -99,27 +134,25 @@ export class PhysicsEngineClient {
   }
 
   public updateParams(params: Record<string, number>) {
+    this.fbParams = { ...params };
     if (this.worker) {
       this.post({ type: 'UPDATE_PARAMS', params });
     } else {
-      this.fbParams = { ...params };
       this.stepFallback(0.016, false);
     }
   }
 
   public setPlaying(playing: boolean) {
+    this.fbPlaying = playing;
     if (this.worker) {
       this.post({ type: 'SET_PLAYING', playing });
-    } else {
-      this.fbPlaying = playing;
     }
   }
 
   public setSpeed(speed: number) {
+    this.fbSpeed = speed;
     if (this.worker) {
       this.post({ type: 'SET_SPEED', speed });
-    } else {
-      this.fbSpeed = speed;
     }
   }
 
@@ -148,6 +181,7 @@ export class PhysicsEngineClient {
   }
 
   public resetSim(params: Record<string, number>) {
+    this.fbParams = { ...params };
     if (this.worker) {
       this.post({ type: 'RESET_SIM', params });
     } else {
@@ -164,6 +198,10 @@ export class PhysicsEngineClient {
   }
 
   public dispose() {
+    if (this.workerWatchdog !== null) {
+      clearTimeout(this.workerWatchdog);
+      this.workerWatchdog = null;
+    }
     if (this.worker) {
       this.post({ type: 'DISPOSE' });
       this.worker.terminate();

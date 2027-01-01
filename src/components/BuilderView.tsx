@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyAutoSizingSuggestions,
   computeAutoSizingSuggestions,
+  computeZeroDeficitSizingPlan,
   encodeTopologyHash,
   getProfiledNodeParams,
   getWeatherProfile,
@@ -159,6 +160,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const zeroDeficitPanelRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ nodeId: string; dx: number; dy: number; pushedHistory: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -192,6 +194,22 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const autoSizeSuggestions = useMemo(
     () => computeAutoSizingSuggestions(nodes, edges, evaluateBuilderNetwork(nodes, edges)),
     [edges, nodes],
+  );
+  const zeroDeficitPlan = useMemo(
+    () => computeZeroDeficitSizingPlan(nodes, edges, weatherProfile),
+    [edges, nodes, weatherProfile],
+  );
+  const zeroDeficitAfterEcon = useMemo(
+    () =>
+      zeroDeficitPlan.adjustments.length > 0
+        ? evaluateNetworkEconomics(
+            zeroDeficitPlan.sizedNodes,
+            edges,
+            zeroDeficitPlan.afterSim,
+            econAssumptions,
+          )
+        : networkEcon,
+    [econAssumptions, edges, networkEcon, zeroDeficitPlan],
   );
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId) ?? null;
@@ -555,6 +573,18 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
     pushHistory(nodes, edges);
     setNodes((prev) => applyAutoSizingSuggestions(prev, target));
     showNotice('info', `Applied ${target.length} auto-sizing adjustment${target.length > 1 ? 's' : ''}`);
+  };
+
+  const handleApplyZeroDeficitSizing = () => {
+    if (zeroDeficitPlan.alreadyZeroDeficit || zeroDeficitPlan.adjustments.length === 0) return;
+    pushHistory(nodes, edges);
+    setNodes(zeroDeficitPlan.sizedNodes.map((n) => ({ ...n, params: { ...n.params } })));
+    showNotice(
+      zeroDeficitPlan.achievable ? 'info' : 'warn',
+      zeroDeficitPlan.achievable
+        ? `Sized ${zeroDeficitPlan.adjustments.length} equipment parameter(s) — 24h unserved load is now 0.0 MWh`
+        : `Scaled within unit limits (remaining deficit: ${zeroDeficitPlan.afterSim.gridImportMWh.toFixed(1)} MWh)`,
+    );
   };
 
   const handleExportCsv = () => {
@@ -1851,12 +1881,100 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                   </div>
                 </div>
 
-                {/* Auto-Sizing Advisor */}
+                {/* Zero-Unserved-Load 24h Capacity Auto-Sizer */}
+                <div ref={zeroDeficitPanelRef} className="border-t border-slate-200 pt-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-900">
+                      <Sparkles className="h-3.5 w-3.5 text-teal-700" />
+                      Zero-Unserved-Load Sizing
+                    </span>
+                    <span className="font-mono text-[10px] font-semibold tabular-nums text-slate-500">
+                      {weatherProfile.shortLabel}
+                    </span>
+                  </div>
+
+                  {zeroDeficitPlan.alreadyZeroDeficit ? (
+                    <div className="rounded-md border border-teal-200 bg-teal-50 px-2.5 py-2 text-[10.5px] text-teal-900">
+                      24-hour unserved load is <strong className="font-mono">0.0 MWh</strong> ({zeroDeficitPlan.beforeSim.reliabilityPct.toFixed(0)}% reliability).
+                    </div>
+                  ) : (
+                    <div className="rounded-md border border-slate-200 bg-slate-50/75 p-2.5 space-y-2 text-[10.5px]">
+                      <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums">
+                        <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                          <div className="font-sans text-[9px] text-slate-500">Unserved Load</div>
+                          <div className="font-semibold text-slate-900">
+                            <span className="text-amber-700">{zeroDeficitPlan.beforeSim.gridImportMWh.toFixed(1)}</span>
+                            <span className="mx-1 text-slate-400">→</span>
+                            <span className={zeroDeficitPlan.achievable ? 'text-teal-700' : 'text-orange-700'}>
+                              {zeroDeficitPlan.afterSim.gridImportMWh.toFixed(1)} MWh
+                            </span>
+                          </div>
+                        </div>
+                        <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                          <div className="font-sans text-[9px] text-slate-500">Reliability</div>
+                          <div className="font-semibold text-slate-900">
+                            <span>{zeroDeficitPlan.beforeSim.reliabilityPct.toFixed(0)}%</span>
+                            <span className="mx-1 text-slate-400">→</span>
+                            <span className={zeroDeficitPlan.achievable ? 'text-teal-700' : 'text-blue-700'}>
+                              {zeroDeficitPlan.afterSim.reliabilityPct.toFixed(0)}%
+                            </span>
+                          </div>
+                        </div>
+                        <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                          <div className="font-sans text-[9px] text-slate-500">CapEx Impact</div>
+                          <div className="font-semibold text-slate-900">
+                            ${networkEcon.totalCapexMUSD.toFixed(1)}M → ${zeroDeficitAfterEcon.totalCapexMUSD.toFixed(1)}M
+                          </div>
+                        </div>
+                        <div className="rounded border border-slate-200 bg-white px-2 py-1.5">
+                          <div className="font-sans text-[9px] text-slate-500">LCOE Shift</div>
+                          <div className="font-semibold text-blue-700">
+                            ${networkEcon.lcoeWithCarbonUSDPerMWh.toFixed(0)} → ${zeroDeficitAfterEcon.lcoeWithCarbonUSDPerMWh.toFixed(0)}/MWh
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-[10px] leading-snug text-slate-600">
+                        {zeroDeficitPlan.recommendationNote}
+                      </div>
+
+                      {zeroDeficitPlan.adjustments.length > 0 && (
+                        <div className="space-y-1">
+                          {zeroDeficitPlan.adjustments.map((adj) => (
+                            <div
+                              key={adj.id}
+                              className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px]"
+                            >
+                              <span className="font-sans truncate text-slate-700">
+                                {adj.nodeLabel} · {adj.paramLabel}
+                              </span>
+                              <span className="shrink-0 font-semibold text-blue-700">
+                                {adj.currentValue} → {adj.suggestedValue} {adj.unit}
+                              </span>
+                            </div>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={handleApplyZeroDeficitSizing}
+                            className="mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-teal-700 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-teal-800 cursor-pointer"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            {zeroDeficitPlan.achievable
+                              ? `Size Fleet for 0.0 MWh Deficit (${zeroDeficitPlan.adjustments.length})`
+                              : `Apply Best Reduction (${zeroDeficitPlan.adjustments.length})`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Link Bottleneck Auto-Sizing Advisor */}
                 <div className="border-t border-slate-200 pt-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800">
                       <Sparkles className="h-3.5 w-3.5 text-blue-700" />
-                      Auto-Sizing Advisor
+                      Link Bottleneck Advisor
                     </span>
                     {autoSizeSuggestions.length > 0 && (
                       <button
@@ -2012,6 +2130,12 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
         onTogglePlay={() => setDispatchPlaying((p) => !p)}
         speed={dispatchSpeed}
         onSpeedChange={setDispatchSpeed}
+        onAutoSizeZeroDeficit={() => {
+          setInspectorTab('network');
+          window.requestAnimationFrame(() => {
+            zeroDeficitPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
+        }}
       />
 
       {/* Side-by-Side Build Comparison Modal */}

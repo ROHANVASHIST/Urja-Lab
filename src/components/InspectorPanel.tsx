@@ -8,6 +8,11 @@ import {
   TimeSeriesSample,
 } from '../physics/types';
 import { ExplainPanel } from './ExplainPanel';
+import {
+  FaultEventRecord,
+  FaultTransientReplay,
+  ReplayFrame,
+} from './FaultTransientReplay';
 import { CharacteristicCurveChart, TimeSeriesChart } from './PhysicsCharts';
 import { ProcessFlowPanel } from './ProcessFlowPanel';
 import { SankeyDiagram } from './SankeyDiagram';
@@ -43,6 +48,14 @@ interface InspectorPanelProps {
   shareFeedback: string | null;
   solverMode?: 'worker' | 'fallback';
   solverStepMs?: number;
+  replayFrames?: ReplayFrame[];
+  faultEvents?: FaultEventRecord[];
+  replayIdx?: number | null;
+  replayPlaying?: boolean;
+  onSelectReplayFrame?: (idx: number | null) => void;
+  onToggleReplayPlay?: () => void;
+  onReturnToLive?: () => void;
+  onClearReplayHistory?: () => void;
 }
 
 export function InspectorPanel({
@@ -74,6 +87,14 @@ export function InspectorPanel({
   shareFeedback,
   solverMode,
   solverStepMs,
+  replayFrames = [],
+  faultEvents = [],
+  replayIdx = null,
+  replayPlaying = false,
+  onSelectReplayFrame,
+  onToggleReplayPlay,
+  onReturnToLive,
+  onClearReplayHistory,
 }: InspectorPanelProps) {
   const [runName, setRunName] = useState('');
   // Group parameters cleanly
@@ -331,6 +352,17 @@ export function InspectorPanel({
             />
             <TimeSeriesChart samples={samples} channels={module.channels} />
 
+            {faultEvents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onTabChange('faults')}
+                className="flex w-full items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50/70 px-3 py-2 text-left text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                <span>{faultEvents.length} fault transient event(s) recorded</span>
+                <span className="font-mono text-[10.5px] text-amber-800">Open Replay Timeline →</span>
+              </button>
+            )}
+
             {/* Secondary Diagnostics Table */}
             <div className="border-t border-slate-200 pt-4">
               <h4 className="mb-2 text-xs font-semibold text-slate-800">Diagnostics & Conservation</h4>
@@ -417,6 +449,21 @@ export function InspectorPanel({
                 })}
               </div>
             </div>
+
+            {/* Interactive Fault Transient Replay Timeline & Metrics */}
+            {onSelectReplayFrame && onToggleReplayPlay && onReturnToLive && onClearReplayHistory && (
+              <FaultTransientReplay
+                frames={replayFrames}
+                faultEvents={faultEvents}
+                channels={module.channels}
+                replayIdx={replayIdx}
+                replayPlaying={replayPlaying}
+                onSelectFrame={onSelectReplayFrame}
+                onToggleReplayPlay={onToggleReplayPlay}
+                onReturnToLive={onReturnToLive}
+                onClearHistory={onClearReplayHistory}
+              />
+            )}
 
             {/* Baseline Compare Snapshot */}
             <div className="border-t border-slate-200 pt-4">

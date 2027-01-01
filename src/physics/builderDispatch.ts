@@ -611,6 +611,211 @@ export function applyAutoSizingSuggestions(
   });
 }
 
+const SYSTEM_SIZING_PARAM_MAP: Partial<Record<SystemId, string[]>> = {
+  'solar-pv': ['moduleCount', 'inverterCapKW'],
+  wind: ['ratedPowerMW', 'rotorRadius'],
+  'wind-farm': ['ratedTurbMW'],
+  battery: ['capacityKWh'],
+  'pumped-hydro': ['flowM3s'],
+  'flow-battery': ['powerKW'],
+  'thermal-storage': ['capacityMWh', 'powerMW'],
+  flywheel: ['speedKrpm'],
+  'gas-turbine': ['fuelMW'],
+  nuclear: ['ratedThMW'],
+  'steam-plant': ['fuelInputMW'],
+  hydro: ['flowM3s'],
+  geothermal: ['flowKgS'],
+  'chp-orc': ['qInMW'],
+  biomass: ['feedTonsDay'],
+  tidal: ['ratedMW'],
+  wave: ['waveHeightM'],
+  csp: ['powerBlockEffPct'],
+  'fuel-cell': ['currentDensity'],
+};
+
+export interface ZeroDeficitSizingPlan {
+  alreadyZeroDeficit: boolean;
+  achievable: boolean;
+  hasSupplyNodes: boolean;
+  hasStorageNodes: boolean;
+  beforeSim: DispatchSimulationResult;
+  afterSim: DispatchSimulationResult;
+  sizedNodes: BuilderNodeRecord[];
+  adjustments: AutoSizeSuggestion[];
+  recommendationNote: string;
+}
+
+/**
+ * Iteratively size generation and storage equipment capacities across the Builder topology
+ * within physical parameter limits to eliminate 24-hour unserved load (gridImportMWh -> 0).
+ */
+export function computeZeroDeficitSizingPlan(
+  nodes: BuilderNodeRecord[],
+  edges: BuilderEdgeRecord[],
+  profileOrId: WeatherProfile | WeatherProfileId,
+): ZeroDeficitSizingPlan {
+  const profile = typeof profileOrId === 'string' ? getWeatherProfile(profileOrId) : profileOrId;
+  const beforeSim = simulateBuilder24h(nodes, edges, profile);
+
+  const activeSupplyNodes = nodes.filter(
+    (n) =>
+      n.faultMode !== 'tripped' &&
+      (SOLAR_IDS.has(n.systemId) || WIND_IDS.has(n.systemId) || FIRM_GEN_IDS.has(n.systemId)),
+  );
+  const activeStorageNodes = nodes.filter(
+    (n) => n.faultMode !== 'tripped' && STORAGE_IDS.has(n.systemId),
+  );
+
+  const hasSupplyNodes = activeSupplyNodes.length > 0;
+  const hasStorageNodes = activeStorageNodes.length > 0;
+
+  if (beforeSim.gridImportMWh <= 0.01 && beforeSim.peakDeficitMW <= 0.01) {
+    return {
+      alreadyZeroDeficit: true,
+      achievable: true,
+      hasSupplyNodes,
+      hasStorageNodes,
+      beforeSim,
+      afterSim: beforeSim,
+      sizedNodes: nodes,
+      adjustments: [],
+      recommendationNote: 'Current fleet already covers 100% of 24-hour load with zero unserved energy.',
+    };
+  }
+
+  let working = nodes.map((n) => ({ ...n, params: { ...n.params } }));
+  let currentSim = beforeSim;
+
+  const scaleNodeParam = (node: BuilderNodeRecord, paramId: string, factor: number): boolean => {
+    const mod = SYSTEM_MODULES[node.systemId];
+    const def = mod.parameters.find((p) => p.id === paramId);
+    if (!def) return false;
+    const cur = node.params[def.id] ?? def.defaultValue;
+    // Handle bidirectional parameters (e.g. pumped-hydro flowM3s) by scaling magnitude
+    const sign = cur < 0 ? -1 : 1;
+    const baseMag = Math.max(Math.abs(cur), def.step);
+    const nextRaw = sign * baseMag * factor;
+    const rounded = Math.round(nextRaw / def.step) * def.step;
+    const clamped = Math.max(def.min, Math.min(def.max, Number(rounded.toFixed(2))));
+    if (Math.abs(clamped - cur) >= def.step * 0.5) {
+      node.params[def.id] = clamped;
+      return true;
+    }
+    return false;
+  };
+
+  for (let pass = 0; pass < 18; pass++) {
+    if (currentSim.gridImportMWh <= 0.01 && currentSim.peakDeficitMW <= 0.01) break;
+
+    let changed = false;
+    const deficitRatio =
+      currentSim.dailyDemandMWh > 0 ? currentSim.gridImportMWh / currentSim.dailyDemandMWh : 0.2;
+    const stepGrowth = Math.min(1.45, Math.max(1.12, 1.12 + deficitRatio * 0.85));
+
+    // Prioritize storage expansion when surplus generation already exists
+    const prioritizeStorage =
+      hasStorageNodes &&
+      (currentSim.curtailmentMWh > 0.25 || currentSim.maxSocPct >= 92 || currentSim.minSocPct <= 14);
+
+    if (prioritizeStorage) {
+      for (const n of working) {
+        if (n.faultMode === 'tripped' || !STORAGE_IDS.has(n.systemId)) continue;
+        const paramIds = SYSTEM_SIZING_PARAM_MAP[n.systemId] ?? [pickBestScaleParam(n.systemId).id];
+        for (const pid of paramIds) {
+          if (scaleNodeParam(n, pid, stepGrowth * 1.08)) changed = true;
+        }
+      }
+    }
+
+    // Scale renewable + firm supply if total generation cannot cover daily demand or storage saturates
+    const needMoreSupply =
+      !prioritizeStorage ||
+      !changed ||
+      currentSim.dailyEnergyMWh < currentSim.dailyDemandMWh * 1.08 ||
+      currentSim.curtailmentMWh < currentSim.gridImportMWh * 0.9;
+
+    if (needMoreSupply && hasSupplyNodes) {
+      // Scale firm backup and intermittent renewables cleanly
+      for (const n of working) {
+        if (n.faultMode === 'tripped') continue;
+        const isSup =
+          SOLAR_IDS.has(n.systemId) || WIND_IDS.has(n.systemId) || FIRM_GEN_IDS.has(n.systemId);
+        if (!isSup) continue;
+        const paramIds = SYSTEM_SIZING_PARAM_MAP[n.systemId] ?? [pickBestScaleParam(n.systemId).id];
+        // Scale primary capacity first, secondary only if primary hit ceiling
+        let primaryScaled = false;
+        if (paramIds[0] && scaleNodeParam(n, paramIds[0], stepGrowth)) {
+          changed = true;
+          primaryScaled = true;
+        }
+        if (n.systemId === 'solar-pv' && paramIds[1]) {
+          // Keep PV inverter capacity aligned with module count
+          if (scaleNodeParam(n, paramIds[1], stepGrowth)) changed = true;
+        } else if (!primaryScaled && paramIds[1]) {
+          if (scaleNodeParam(n, paramIds[1], Math.min(1.18, stepGrowth))) changed = true;
+        }
+      }
+    }
+
+    if (!changed) break;
+    currentSim = simulateBuilder24h(working, edges, profile);
+  }
+
+  const adjustments: AutoSizeSuggestion[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const orig = nodes[i];
+    const next = working[i];
+    const mod = SYSTEM_MODULES[orig.systemId];
+    for (const def of mod.parameters) {
+      const prevVal = orig.params[def.id] ?? def.defaultValue;
+      const nextVal = next.params[def.id] ?? def.defaultValue;
+      if (Math.abs(nextVal - prevVal) >= def.step * 0.5) {
+        const isStorage = STORAGE_IDS.has(orig.systemId);
+        adjustments.push({
+          id: `zd-${orig.id}-${def.id}`,
+          nodeId: orig.id,
+          nodeLabel: orig.label,
+          paramId: def.id,
+          paramLabel: def.label,
+          currentValue: prevVal,
+          suggestedValue: nextVal,
+          unit: def.unit,
+          reason: isStorage
+            ? 'Expands energy shifting depth to eliminate overnight/peak deficit.'
+            : 'Scales active generation capacity to close 24h unserved load.',
+          severity: currentSim.gridImportMWh <= 0.01 ? 'balance' : 'heavy',
+        });
+      }
+    }
+  }
+
+  const achievable = currentSim.gridImportMWh <= 0.01 && currentSim.peakDeficitMW <= 0.01;
+  let recommendationNote = '';
+  if (achievable) {
+    recommendationNote = `Zero unserved load achieved (${currentSim.reliabilityPct.toFixed(0)}% reliability across all 24h).`;
+  } else if (!hasSupplyNodes) {
+    recommendationNote = 'Add at least one generation block (Solar PV, Wind, Gas Turbine, or Nuclear) to serve demand.';
+  } else if (!hasStorageNodes && beforeSim.curtailmentMWh > 0.1) {
+    recommendationNote =
+      'Daytime surplus exists while night deficit remains—add a Li-ion Battery or Pumped Hydro block to reach 0 MWh unserved load.';
+  } else {
+    recommendationNote =
+      'Existing blocks reached their single-unit parameter limits. Add another generation or storage block to eliminate remaining deficit.';
+  }
+
+  return {
+    alreadyZeroDeficit: false,
+    achievable,
+    hasSupplyNodes,
+    hasStorageNodes,
+    beforeSim,
+    afterSim: currentSim,
+    sizedNodes: working,
+    adjustments,
+    recommendationNote,
+  };
+}
+
 /**
  * Encode/decode a Builder topology as a shareable URL hash (#b=...).
  */

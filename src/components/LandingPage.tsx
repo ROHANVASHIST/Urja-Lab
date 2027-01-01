@@ -1,5 +1,4 @@
 import {
-  Activity,
   ArrowRight,
   ArrowUpRight,
   ChevronLeft,
@@ -15,27 +14,29 @@ import {
   SlidersHorizontal,
   TrendingUp,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import imgNetworks from '../assets/images/family_networks_demand_1798759873109.jpg';
 import imgRenewables from '../assets/images/family_renewables_1798759872443.jpg';
 import imgStorage from '../assets/images/family_storage_hydrogen_1798759873995.jpg';
 import imgThermal from '../assets/images/family_thermal_nuclear_1798759873007.jpg';
-import { getWeatherProfile, simulateBuilder24h } from '../physics/builderDispatch';
-import { STARTER_BLUEPRINTS } from '../physics/builderEngine';
 import { SYSTEM_LIST, SYSTEM_MODULES } from '../physics/catalogue';
 import { SYSTEM_FLOW_STAGES } from '../physics/flowStages';
-import {
-  DEFAULT_ECON_ASSUMPTIONS,
-  DEFAULT_MONTE_CARLO_CONFIG,
-  evaluateNetworkEconomics,
-  runMonteCarloSimulation,
-} from '../physics/technoEconomics';
 import { SystemId } from '../physics/types';
-import { EnergyViewport } from '../scene/EnergyViewport';
-import { OverlayMode } from '../scene/thermalMap';
+import type { OverlayMode } from '../scene/thermalMap';
+import { lazyRetry } from '../utils/lazyRetry';
 import { EnergyCarrier, HeroEnergyFlowCanvas } from './HeroEnergyFlowCanvas';
-import { HeroMiniPreviewCards, MiniPreviewSelection } from './HeroMiniPreviewCards';
+import type { MiniPreviewSelection } from './HeroMiniPreviewCards';
 import { UrjaLabLogo } from './UrjaLabLogo';
+
+const HeroMiniPreviewCards = lazyRetry(() =>
+  import('./HeroMiniPreviewCards').then((m) => ({ default: m.HeroMiniPreviewCards })),
+);
+const LandingFinancePreview = lazyRetry(() =>
+  import('./LandingFinancePreview').then((m) => ({ default: m.LandingFinancePreview })),
+);
+const EnergyViewport = lazyRetry(() =>
+  import('../scene/EnergyViewport').then((m) => ({ default: m.EnergyViewport })),
+);
 
 interface LandingPageProps {
   onEnterLab: (systemId?: SystemId, initialOverlay?: OverlayMode, initialParams?: Record<string, number>) => void;
@@ -87,6 +88,7 @@ export function LandingPage({
   const [autoRotate, setAutoRotate] = useState(true);
   const [hoverPaused, setHoverPaused] = useState(false);
   const [carouselProgress, setCarouselProgress] = useState(0);
+  const [secondaryReady, setSecondaryReady] = useState(false);
 
   const heroModule = SYSTEM_MODULES[heroSystemId];
   const featuredIdx = Math.max(0, FEATURED_SYSTEMS.findIndex((f) => f.id === heroSystemId));
@@ -97,6 +99,11 @@ export function LandingPage({
     for (const p of SYSTEM_MODULES.wind.parameters) out[p.id] = p.defaultValue;
     return out;
   });
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setSecondaryReady(true), 120);
+    return () => window.clearTimeout(id);
+  }, []);
 
   const handlePickHeroSystem = useCallback((id: SystemId, keepAuto?: boolean) => {
     const mod = SYSTEM_MODULES[id];
@@ -138,7 +145,11 @@ export function LandingPage({
 
   // Gentle live animation tick for hero rotor, flows, and thermal map
   useEffect(() => {
-    const t = window.setInterval(() => setSimClock((c) => c + 0.08), 80);
+    const t = window.setInterval(() => {
+      if (!document.hidden) {
+        setSimClock((c) => c + 0.15);
+      }
+    }, 150);
     return () => window.clearInterval(t);
   }, []);
 
@@ -190,19 +201,6 @@ export function LandingPage({
       : 0.5;
   const stages = SYSTEM_FLOW_STAGES[heroSystemId] ?? [];
 
-  // Genuine computed preview from the Builder & Project Finance engine (zero mock data)
-  const financePreview = useMemo(() => {
-    const bp = STARTER_BLUEPRINTS[2] ?? STARTER_BLUEPRINTS[0]; // Clean Grid Reserve
-    const prof = getWeatherProfile('summer-peak');
-    const sim = simulateBuilder24h(bp.nodes, bp.edges, prof);
-    const econ = evaluateNetworkEconomics(bp.nodes, bp.edges, sim, DEFAULT_ECON_ASSUMPTIONS);
-    const mc = runMonteCarloSimulation(econ, DEFAULT_ECON_ASSUMPTIONS, {
-      ...DEFAULT_MONTE_CARLO_CONFIG,
-      trials: 500,
-    });
-    return { name: bp.name, econ, mc };
-  }, []);
-
   const families = useMemo(
     () => [
       {
@@ -240,22 +238,6 @@ export function LandingPage({
     ],
     [],
   );
-
-  // Mini SVG geometry for Carbon Price vs LCOE preview
-  const sweepMax = Math.max(
-    140,
-    ...financePreview.econ.carbonSweep.map((p) => Math.max(p.buildLcoe, p.fossilLcoe)),
-  );
-  const sweepPath = (key: 'buildLcoe' | 'fossilLcoe') =>
-    financePreview.econ.carbonSweep
-      .map((p, i) => {
-        const x = 18 + (p.price / 250) * 264;
-        const y = 104 - (p[key] / sweepMax) * 84;
-        return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-      })
-      .join(' ');
-
-  const histMax = Math.max(1, ...financePreview.mc.npv.histogram.map((b) => b.count));
 
   return (
     <div className="lab-scroll min-h-screen w-full overflow-y-auto bg-[#f4f6f9] text-slate-900">
@@ -622,27 +604,36 @@ export function LandingPage({
               className="studio-bezel flex flex-col overflow-hidden rounded-xl border border-slate-300/90 bg-[#eaeff4] lg:col-span-7"
             >
               <div className="relative min-h-[420px] flex-1 w-full sm:min-h-[490px]">
-                <EnergyViewport
-                  systemId={heroSystemId}
-                  parts={heroModule.parts}
-                  signals={heroOutput.signals}
-                  selectedPartId={null}
-                  cutaway={cutaway}
-                  showFlows={showFlows}
-                  overlayMode={overlayMode}
-                  playing
-                  resetToken={0}
-                  focusTarget={null}
-                  onSelectPart={(pid) => {
-                    if (pid) {
-                      const found = heroModule.parts.find((p) => p.id === pid);
-                      setHoveredName(found ? found.name : null);
-                    } else {
-                      setHoveredName(null);
-                    }
-                  }}
-                  onOpenCutout={() => onEnterLab(heroSystemId, overlayMode)}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex h-full min-h-[420px] w-full flex-col items-center justify-center bg-[#eaeff4] text-xs font-medium text-slate-500">
+                      <span className="font-semibold text-slate-700">{heroModule.name}</span>
+                      <span className="mt-1">Initializing interactive 3D CAD viewport…</span>
+                    </div>
+                  }
+                >
+                  <EnergyViewport
+                    systemId={heroSystemId}
+                    parts={heroModule.parts}
+                    signals={heroOutput.signals}
+                    selectedPartId={null}
+                    cutaway={cutaway}
+                    showFlows={showFlows}
+                    overlayMode={overlayMode}
+                    playing
+                    resetToken={0}
+                    focusTarget={null}
+                    onSelectPart={(pid) => {
+                      if (pid) {
+                        const found = heroModule.parts.find((p) => p.id === pid);
+                        setHoveredName(found ? found.name : null);
+                      } else {
+                        setHoveredName(null);
+                      }
+                    }}
+                    onOpenCutout={() => onEnterLab(heroSystemId, overlayMode)}
+                  />
+                </Suspense>
 
                 {/* Minimal unboxed top-left viewport caption */}
                 <div className="pointer-events-none absolute top-3 left-3 rounded border border-slate-200 bg-white/95 px-2.5 py-1 text-[11px] text-slate-700">
@@ -744,12 +735,24 @@ export function LandingPage({
             </div>
           </div>
 
-          {/* Interactive Mini-Preview Cards for instant parameter testing */}
-          <HeroMiniPreviewCards
-            activeHeroSystemId={heroSystemId}
-            onSyncToHero={handleSyncMiniPreview}
-            onOpenInLab={(sel) => onEnterLab(sel.systemId, overlayMode, sel.params)}
-          />
+          {/* Interactive Mini-Preview Cards for instant parameter testing (Wave 3) */}
+          {secondaryReady ? (
+            <Suspense
+              fallback={
+                <div className="mt-10 border-t border-slate-200/90 pt-8 text-xs text-slate-500">
+                  Loading flagship physics previews…
+                </div>
+              }
+            >
+              <HeroMiniPreviewCards
+                activeHeroSystemId={heroSystemId}
+                onSyncToHero={handleSyncMiniPreview}
+                onOpenInLab={(sel) => onEnterLab(sel.systemId, overlayMode, sel.params)}
+              />
+            </Suspense>
+          ) : (
+            <div className="mt-10 h-64 border-t border-slate-200/90 pt-8" />
+          )}
 
           {/* Subtle interactive canvas carrier legend + 4 crisp proof metrics */}
           <div className="mt-7 border-t border-slate-200 pt-6">
@@ -926,119 +929,17 @@ export function LandingPage({
           </div>
 
           {/* 03. Live Techno-Economics, 20-Yr DSCR & Monte Carlo Preview */}
-          <div className="studio-card rounded-xl p-6 lg:col-span-12">
-            <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
-              <div className="lg:col-span-4">
-                <div className="text-xs font-mono text-slate-500">03. Project finance & risk</div>
-                <h3 className="mt-1.5 text-xl font-semibold text-slate-900">
-                  CapEx, 20-year DSCR, and Monte Carlo percentiles
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Every Builder network updates live financial metrics across carbon pricing
-                  ($0–$250/tCO₂), 240-month debt amortization, 2D sensitivity heatmaps, and
-                  2,000-trial probabilistic risk distributions.
-                </p>
-
-                <div className="mt-4 grid grid-cols-3 gap-3 border-t border-slate-100 pt-4 font-mono tabular-nums">
-                  <div>
-                    <div className="font-sans text-[10.5px] text-slate-500">Sample CapEx</div>
-                    <div className="text-base font-bold text-slate-900">
-                      ${financePreview.econ.totalCapexMUSD.toFixed(0)}M
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-sans text-[10.5px] text-slate-500">Base LCOE</div>
-                    <div className="text-base font-bold text-blue-700">
-                      ${financePreview.econ.lcoeWithCarbonUSDPerMWh.toFixed(0)}/MWh
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-sans text-[10.5px] text-slate-500">MC Trials</div>
-                    <div className="text-base font-bold text-teal-700">2,000</div>
-                  </div>
+          {secondaryReady && (
+            <Suspense
+              fallback={
+                <div className="studio-card rounded-xl p-6 text-xs text-slate-500 lg:col-span-12">
+                  Loading project finance & Monte Carlo preview…
                 </div>
-
-                <button
-                  type="button"
-                  onClick={onOpenBuilder}
-                  className="mt-5 inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 cursor-pointer"
-                >
-                  <Activity className="h-3.5 w-3.5" />
-                  Explore Finance & Risk Tools
-                </button>
-              </div>
-
-              {/* Live computed mini visualizations */}
-              <div className="grid gap-4 sm:grid-cols-2 lg:col-span-8">
-                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-4">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">
-                      Carbon Price vs LCOE
-                    </span>
-                    <span className="text-[10.5px] text-slate-500">
-                      {financePreview.name}
-                    </span>
-                  </div>
-                  <svg viewBox="0 0 300 120" className="mt-2 h-[118px] w-full">
-                    <line x1="18" x2="282" y1="104" y2="104" stroke="#cbd5e1" />
-                    <path d={sweepPath('fossilLcoe')} fill="none" stroke="#ea580c" strokeWidth="2" strokeDasharray="4 3" />
-                    <path d={sweepPath('buildLcoe')} fill="none" stroke="#1d4ed8" strokeWidth="2.4" />
-                    <text x="18" y="116" className="fill-slate-500 font-mono text-[8.5px]">$0/tCO₂</text>
-                    <text x="282" y="116" textAnchor="end" className="fill-slate-500 font-mono text-[8.5px]">$250/tCO₂</text>
-                  </svg>
-                  <div className="mt-1 flex items-center gap-4 text-[10.5px] text-slate-600">
-                    <span>Blue: build LCOE</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Orange dashed: fossil grid</span>
-                  </div>
-                </div>
-
-                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-4">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">
-                      20-Yr Equity NPV Distribution
-                    </span>
-                    <span className="font-mono text-[10.5px] text-teal-700">
-                      P50 ${financePreview.mc.npv.p50.toFixed(0)}M
-                    </span>
-                  </div>
-                  <svg viewBox="0 0 300 120" className="mt-2 h-[118px] w-full">
-                    <line x1="18" x2="282" y1="104" y2="104" stroke="#cbd5e1" />
-                    {financePreview.mc.npv.histogram.map((b, i) => {
-                      const bw = 264 / financePreview.mc.npv.histogram.length;
-                      const bh = (b.count / histMax) * 82;
-                      const midBand =
-                        b.mid >= financePreview.mc.npv.p10 &&
-                        b.mid <= financePreview.mc.npv.p90;
-                      return (
-                        <rect
-                          key={i}
-                          x={18 + i * bw + 0.6}
-                          y={104 - bh}
-                          width={Math.max(1, bw - 1.2)}
-                          height={bh}
-                          fill={midBand ? '#0d9488' : '#94a3b8'}
-                          fillOpacity={midBand ? 0.85 : 0.4}
-                          rx={1}
-                        />
-                      );
-                    })}
-                    <text x="18" y="116" className="fill-slate-500 font-mono text-[8.5px]">
-                      P10 ${financePreview.mc.npv.p10.toFixed(0)}M
-                    </text>
-                    <text x="282" y="116" textAnchor="end" className="fill-slate-500 font-mono text-[8.5px]">
-                      P90 ${financePreview.mc.npv.p90.toFixed(0)}M
-                    </text>
-                  </svg>
-                  <div className="mt-1 flex items-center gap-4 text-[10.5px] text-slate-600">
-                    <span>Teal: P10–P90 band</span>
-                    <span aria-hidden="true">·</span>
-                    <span>CapEx, resource & tariff ±σ</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+              }
+            >
+              <LandingFinancePreview onOpenBuilder={onOpenBuilder} />
+            </Suspense>
+          )}
         </div>
       </section>
 
@@ -1075,6 +976,7 @@ export function LandingPage({
                   <img
                     src={fam.image}
                     alt={fam.alt}
+                    loading="lazy"
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]"
                   />

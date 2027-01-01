@@ -337,6 +337,9 @@ function buildWindTurbine(tex: ProceduralTextureSet): SceneHandle {
 
   const setHighlight = makeHighlightHelper(group);
   let targetCutOpacity = 1;
+  let visualAngle = 0;
+  let lastElapsed = 0;
+  let lastSignalAngle = -1;
 
   return {
     group,
@@ -351,9 +354,20 @@ function buildWindTurbine(tex: ProceduralTextureSet): SceneHandle {
       const yawDeg = signals.yawErrorDeg ?? 0;
       const scale = THREE.MathUtils.clamp(signals.rotorScale ?? 1, 0.72, 1.48);
 
-      rotorPivot.rotation.z = -targetAngle;
+      const simDt = Math.max(0, elapsedSec - lastElapsed);
+      lastElapsed = elapsedSec;
+      if (simDt > 0) {
+        const rpm = signals.rpm ?? Math.max(0.4, windSpeed * 1.05);
+        const omega = (Math.max(0, rpm) * 2 * Math.PI) / 60;
+        visualAngle = (visualAngle + omega * simDt) % (Math.PI * 2);
+      } else if (Math.abs(targetAngle - lastSignalAngle) > 1e-4) {
+        visualAngle = targetAngle;
+      }
+      lastSignalAngle = targetAngle;
+
+      rotorPivot.rotation.z = -visualAngle;
       rotorPivot.scale.setScalar(scale);
-      planetCarrier.rotation.z = -targetAngle * 3.5;
+      planetCarrier.rotation.z = -visualAngle * 3.5;
       rearFan.rotation.z += dt * (2.5 + windSpeed * 0.4);
 
       const pitchRad = THREE.MathUtils.degToRad(pitchDeg);
@@ -1133,6 +1147,9 @@ function buildHydro(tex: ProceduralTextureSet): SceneHandle {
   const tailDots = createCurveFlowDots(group, tailCurve, 5, '#7dd3fc', 0.11);
 
   const setHighlight = makeHighlightHelper(group);
+  let visualRunnerAngle = 0;
+  let lastRunnerElapsed = 0;
+  let lastRunnerSig = -1;
 
   return {
     group,
@@ -1141,7 +1158,17 @@ function buildHydro(tex: ProceduralTextureSet): SceneHandle {
     pickables,
     setHighlight,
     update: (signals, elapsedSec, dt, cutaway, showFlows) => {
-      runnerPivot.rotation.y = signals.runnerAngle ?? 0;
+      const sigAngle = signals.runnerAngle ?? 0;
+      const simDt = Math.max(0, elapsedSec - lastRunnerElapsed);
+      lastRunnerElapsed = elapsedSec;
+      if (simDt > 0) {
+        const rate = 0.6 + (signals.flowNorm ?? 0.6) * 4.2;
+        visualRunnerAngle = (visualRunnerAngle + rate * simDt) % (Math.PI * 2);
+      } else if (Math.abs(sigAngle - lastRunnerSig) > 1e-4) {
+        visualRunnerAngle = sigAngle;
+      }
+      lastRunnerSig = sigAngle;
+      runnerPivot.rotation.y = visualRunnerAngle;
 
       const hammer = (signals.hammerActive ?? 0) > 0.5;
       const blocked = (signals.blockageActive ?? 0) > 0.5;
@@ -1772,6 +1799,9 @@ function buildSteamPlant(tex: ProceduralTextureSet): SceneHandle {
   }
 
   const setHighlight = makeHighlightHelper(group);
+  let visualSteamAngle = 0;
+  let lastSteamElapsed = 0;
+  let lastSteamSig = -1;
 
   return {
     group,
@@ -1780,7 +1810,17 @@ function buildSteamPlant(tex: ProceduralTextureSet): SceneHandle {
     pickables,
     setHighlight,
     update: (signals, elapsedSec, dt, cutaway, showFlows) => {
-      rotorPivot.rotation.x = signals.rotorAngle ?? 0;
+      const sigAngle = signals.rotorAngle ?? 0;
+      const simDt = Math.max(0, elapsedSec - lastSteamElapsed);
+      lastSteamElapsed = elapsedSec;
+      if (simDt > 0) {
+        const rate = 1.8 + (signals.flowSpeed ?? 0.5) * 6.0;
+        visualSteamAngle = (visualSteamAngle + rate * simDt) % (Math.PI * 2);
+      } else if (Math.abs(sigAngle - lastSteamSig) > 1e-4) {
+        visualSteamAngle = sigAngle;
+      }
+      lastSteamSig = sigAngle;
+      rotorPivot.rotation.x = visualSteamAngle;
 
       const superCrit = (signals.supercritical ?? 0) > 0.5;
       const fouled = (signals.fouled ?? 0) > 0.5;

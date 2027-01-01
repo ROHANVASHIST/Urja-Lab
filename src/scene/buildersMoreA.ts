@@ -97,6 +97,9 @@ export function buildWindFarm(tex: ProceduralTextureSet): SceneHandle {
   group.add(streams);
   const dummy = new THREE.Object3D();
   const setHighlight = makeHighlightHelper(group);
+  let wfAngles = [0, 0, 0];
+  let wfLastElapsed = 0;
+  let wfLastSig = [-1, -1, -1];
 
   return {
     group,
@@ -105,15 +108,33 @@ export function buildWindFarm(tex: ProceduralTextureSet): SceneHandle {
     pickables,
     setHighlight,
     update: (signals, elapsedSec, dt, _cutaway, showFlows) => {
-      const a1 = signals.ang1 ?? elapsedSec * 2;
-      const a2 = signals.ang2 ?? elapsedSec * 1.5;
-      const a3 = signals.ang3 ?? elapsedSec * 1.2;
-      rotors[0].rotation.x = a1;
-      rotors[1].rotation.x = a1 + 0.5;
-      rotors[2].rotation.x = a2;
-      rotors[3].rotation.x = a2 + 0.8;
-      rotors[4].rotation.x = a3;
-      rotors[5].rotation.x = a3 + 0.3;
+      const simDt = Math.max(0, elapsedSec - wfLastElapsed);
+      wfLastElapsed = elapsedSec;
+      const sigs = [
+        signals.ang1 ?? elapsedSec * 2,
+        signals.ang2 ?? elapsedSec * 1.5,
+        signals.ang3 ?? elapsedSec * 1.2,
+      ];
+      const v1 = Math.max(0.2, signals.v1 ?? 10);
+      if (simDt > 0) {
+        wfAngles[0] = (wfAngles[0] + v1 * 0.22 * simDt) % (Math.PI * 2);
+        wfAngles[1] = (wfAngles[1] + v1 * 0.17 * simDt) % (Math.PI * 2);
+        wfAngles[2] = (wfAngles[2] + v1 * 0.14 * simDt) % (Math.PI * 2);
+      } else {
+        for (let r = 0; r < 3; r++) {
+          if (Math.abs(sigs[r] - wfLastSig[r]) > 1e-4) {
+            wfAngles[r] = sigs[r];
+          }
+        }
+      }
+      wfLastSig = sigs;
+
+      rotors[0].rotation.x = wfAngles[0];
+      rotors[1].rotation.x = wfAngles[0] + 0.5;
+      rotors[2].rotation.x = wfAngles[1];
+      rotors[3].rotation.x = wfAngles[1] + 0.8;
+      rotors[4].rotation.x = wfAngles[2];
+      rotors[5].rotation.x = wfAngles[2] + 0.3;
 
       const ww = THREE.MathUtils.clamp(signals.wakeWidth ?? 1, 0.7, 1.5);
       const veer = (signals.veer ?? 0) > 0.5;
