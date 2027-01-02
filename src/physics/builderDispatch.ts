@@ -909,3 +909,172 @@ export function compareTopologies(
     simB: simulateBuilder24h(topoB.nodes, topoB.edges, profileOrId),
   };
 }
+
+export type OptimizationObjective = 'zero-deficit' | 'min-lcoe' | 'min-carbon' | 'balanced';
+
+export interface GlobalScaleFactors {
+  solarScale: number;
+  windScale: number;
+  storageScale: number;
+  demandScale: number;
+}
+
+export function applyGlobalScaleFactors(
+  nodes: BuilderNodeRecord[],
+  factors: GlobalScaleFactors,
+): BuilderNodeRecord[] {
+  return nodes.map((n) => {
+    let mult = 1;
+    if (SOLAR_IDS.has(n.systemId)) mult = factors.solarScale;
+    else if (WIND_IDS.has(n.systemId)) mult = factors.windScale;
+    else if (STORAGE_IDS.has(n.systemId)) mult = factors.storageScale;
+    else if (DEMAND_IDS.has(n.systemId)) mult = factors.demandScale;
+    if (Math.abs(mult - 1) < 0.001) return n;
+
+    const mod = SYSTEM_MODULES[n.systemId];
+    const paramIds = SYSTEM_SIZING_PARAM_MAP[n.systemId] ?? [pickBestScaleParam(n.systemId).id];
+    const nextParams = { ...n.params };
+    for (const pid of paramIds) {
+      const def = mod.parameters.find((p) => p.id === pid);
+      if (!def) continue;
+      const cur = n.params[def.id] ?? def.defaultValue;
+      const sign = cur < 0 ? -1 : 1;
+      const raw = sign * Math.max(Math.abs(cur), def.step) * mult;
+      const rounded = Math.round(raw / def.step) * def.step;
+      nextParams[def.id] = Math.max(def.min, Math.min(def.max, Number(rounded.toFixed(2))));
+    }
+    return { ...n, params: nextParams };
+  });
+}
+
+export interface GlobalOptimizationResult {
+  objective: OptimizationObjective;
+  beforeSim: DispatchSimulationResult;
+  afterSim: DispatchSimulationResult;
+  sizedNodes: BuilderNodeRecord[];
+  adjustments: AutoSizeSuggestion[];
+  summary: string;
+}
+
+/**
+ * Multi-objective solver operating on the live network topology within parameter bounds.
+ */
+export function computeGlobalOptimizationPlan(
+  nodes: BuilderNodeRecord[],
+  edges: BuilderEdgeRecord[],
+  profileOrId: WeatherProfile | WeatherProfileId,
+  objective: OptimizationObjective,
+): GlobalOptimizationResult {
+  const profile = typeof profileOrId === 'string' ? getWeatherProfile(profileOrId) : profileOrId;
+  const beforeSim = simulateBuilder24h(nodes, edges, profile);
+
+  if (objective === 'zero-deficit') {
+    const plan = computeZeroDeficitSizingPlan(nodes, edges, profile);
+    return {
+      objective,
+      beforeSim,
+      afterSim: plan.afterSim,
+      sizedNodes: plan.sizedNodes,
+      adjustments: plan.adjustments,
+      summary: plan.recommendationNote,
+    };
+  }
+
+  let factors: GlobalScaleFactors = { solarScale: 1, windScale: 1, storageScale: 1, demandScale: 1 };
+  let summary = '';
+
+  if (objective === 'min-carbon') {
+    factors = { solarScale: 1.45, windScale: 1.4, storageScale: 1.6, demandScale: 1.0 };
+    summary = 'Expands zero-carbon solar, wind, and storage shifting while holding demand flat to cut gCO₂/kWh.';
+  } else if (objective === 'min-lcoe') {
+    // Trim oversized storage/curtailment while preserving solid renewable yield
+    const hasCurtail = beforeSim.curtailmentMWh > beforeSim.dailyDemandMWh * 0.08;
+    factors = {
+      solarScale: hasCurtail ? 0.88 : 1.15,
+      windScale: hasCurtail ? 0.92 : 1.12,
+      storageScale: hasCurtail ? 1.15 : 0.9,
+      demandScale: 1.0,
+    };
+    summary = 'Balances capacity factor against curtailment to lower blended $/MWh cost.';
+  } else {
+    // Balanced: eliminate deficit if present, otherwise lightly right-size storage + clean fleet
+    const baseZero = computeZeroDeficitSizingPlan(nodes, edges, profile);
+    const seedNodes = baseZero.achievable || baseZero.adjustments.length > 0 ? baseZero.sizedNodes : nodes;
+    const sizedNodes = applyGlobalScaleFactors(seedNodes, {
+      solarScale: 1.1,
+      windScale: 1.1,
+      storageScale: 1.25,
+      demandScale: 1.0,
+    });
+    const afterSim = simulateBuilder24h(sizedNodes, edges, profile);
+    const adjustments: AutoSizeSuggestion[] = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const orig = nodes[i];
+      const next = sizedNodes[i];
+      const mod = SYSTEM_MODULES[orig.systemId];
+      for (const def of mod.parameters) {
+        const prevVal = orig.params[def.id] ?? def.defaultValue;
+        const nextVal = next.params[def.id] ?? def.defaultValue;
+        if (Math.abs(nextVal - prevVal) >= def.step * 0.5) {
+          adjustments.push({
+            id: `opt-${objective}-${orig.id}-${def.id}`,
+            nodeId: orig.id,
+            nodeLabel: orig.label,
+            paramId: def.id,
+            paramLabel: def.label,
+            currentValue: prevVal,
+            suggestedValue: nextVal,
+            unit: def.unit,
+            reason: 'Balances reliability, carbon intensity, and storage buffering.',
+            severity: 'balance',
+          });
+        }
+      }
+    }
+    return {
+      objective,
+      beforeSim,
+      afterSim,
+      sizedNodes,
+      adjustments,
+      summary: `Balanced clean mix targets ${afterSim.reliabilityPct.toFixed(0)}% reliability at ${afterSim.avgCo2GPerKwh} g/kWh.`,
+    };
+  }
+
+  const sizedNodes = applyGlobalScaleFactors(nodes, factors);
+  const afterSim = simulateBuilder24h(sizedNodes, edges, profile);
+  const adjustments: AutoSizeSuggestion[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const orig = nodes[i];
+    const next = sizedNodes[i];
+    const mod = SYSTEM_MODULES[orig.systemId];
+    for (const def of mod.parameters) {
+      const prevVal = orig.params[def.id] ?? def.defaultValue;
+      const nextVal = next.params[def.id] ?? def.defaultValue;
+      if (Math.abs(nextVal - prevVal) >= def.step * 0.5) {
+        adjustments.push({
+          id: `opt-${objective}-${orig.id}-${def.id}`,
+          nodeId: orig.id,
+          nodeLabel: orig.label,
+          paramId: def.id,
+          paramLabel: def.label,
+          currentValue: prevVal,
+          suggestedValue: nextVal,
+          unit: def.unit,
+          reason: summary,
+          severity: 'balance',
+        });
+      }
+    }
+  }
+
+  return {
+    objective,
+    beforeSim,
+    afterSim,
+    sizedNodes,
+    adjustments,
+    summary,
+  };
+}
+

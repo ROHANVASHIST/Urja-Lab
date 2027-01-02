@@ -1020,3 +1020,164 @@ export function computeSensitivityGrid(
     unit,
   };
 }
+
+export interface PpaContractParams {
+  ppaStrikeUSDPerMWh: number;
+  ppaTenorYr: number;
+  ppaEscalatorPctYr: number;
+  merchantTailPriceUSDPerMWh: number;
+  touPeakMultiplier: number; // peak hours revenue uplift
+  touOffPeakMultiplier: number; // off-peak hours revenue factor
+  curtailmentPenaltyUSDPerMWh: number;
+  targetEquityIrrPct: number;
+}
+
+export const DEFAULT_PPA_PARAMS: PpaContractParams = {
+  ppaStrikeUSDPerMWh: 92,
+  ppaTenorYr: 15,
+  ppaEscalatorPctYr: 2.0,
+  merchantTailPriceUSDPerMWh: 72,
+  touPeakMultiplier: 1.35,
+  touOffPeakMultiplier: 0.82,
+  curtailmentPenaltyUSDPerMWh: 12,
+  targetEquityIrrPct: 12.0,
+};
+
+export interface PpaSweepPoint {
+  strikeUSDPerMWh: number;
+  equityIrrPct: number | null;
+  equityNpvMUSD: number;
+  minDscr: number | null;
+  avgDscr: number | null;
+  covenantPass: boolean;
+}
+
+export interface PpaSuiteResult {
+  effectiveBlendedTariffUSDPerMWh: number;
+  annualPpaRevenueMUSD: number;
+  annualCurtailmentPenaltyMUSD: number;
+  breakevenPpaForTargetIrr: number | null;
+  minBankablePpaForDscr125: number | null;
+  baseProjection: CashflowProjection20Yr;
+  strikeSweep: PpaSweepPoint[];
+  contractSharePct: number;
+}
+
+/**
+ * Evaluate bankable Power Purchase Agreement (PPA) contract economics including
+ * tenor vs merchant tail blend, annual escalator, TOU weighting, and DSCR strike curve.
+ */
+export function evaluatePpaSuite(
+  economics: NetworkEconomicsResult,
+  assumptions: EconomicAssumptions,
+  ppa: PpaContractParams,
+  annualCurtailmentMWh = 0,
+): PpaSuiteResult {
+  const touBlend = 0.42 * ppa.touPeakMultiplier + 0.58 * ppa.touOffPeakMultiplier;
+  const effectiveStrike = ppa.ppaStrikeUSDPerMWh * touBlend;
+  const annualPenaltyMUSD = (annualCurtailmentMWh * ppa.curtailmentPenaltyUSDPerMWh) / 1e6;
+
+  const evalAtStrike = (strikeUSD: number, skipIrr = false): CashflowProjection20Yr => {
+    const blendStrike = strikeUSD * touBlend;
+    const contractYears = Math.max(1, Math.min(20, Math.round(ppa.ppaTenorYr)));
+    // Effective weighted first-20-yr tariff incorporating merchant tail
+    const weightedTariff =
+      (blendStrike * contractYears + ppa.merchantTailPriceUSDPerMWh * (20 - contractYears)) / 20;
+    const annualRevMUSD = Math.max(
+      0,
+      (economics.annualServedMWh * weightedTariff) / 1e6 - annualPenaltyMUSD,
+    );
+    const localAssumptions: EconomicAssumptions = {
+      ...assumptions,
+      electricityTariffUSDPerMWh: weightedTariff,
+      tariffEscalationPctYr: ppa.ppaEscalatorPctYr,
+    };
+    return computeMonthlyCashflowProjection({
+      totalCapexMUSD: economics.totalCapexMUSD,
+      annualServedMWh: economics.annualServedMWh,
+      annualRevenueMUSD: annualRevMUSD,
+      annualFixedOpexMUSD: economics.annualFixedOpexMUSD,
+      annualVarAndGridMUSD:
+        economics.annualVarOpexMUSD + economics.annualFuelMUSD + economics.annualGridImportCostMUSD,
+      annualCarbonCostMUSD: economics.annualCarbonCostMUSD,
+      assumptions: localAssumptions,
+      skipIrr,
+    });
+  };
+
+  const baseProjection = evalAtStrike(ppa.ppaStrikeUSDPerMWh, false);
+
+  const strikeSweep: PpaSweepPoint[] = [];
+  for (let strike = 40; strike <= 180; strike += 10) {
+    const proj = evalAtStrike(strike, false);
+    strikeSweep.push({
+      strikeUSDPerMWh: strike,
+      equityIrrPct: proj.equityIrrAnnualPct,
+      equityNpvMUSD: proj.equityNpv20YrMUSD,
+      minDscr: proj.minDscr,
+      avgDscr: proj.avgDscr,
+      covenantPass: proj.minDscr === null ? proj.equityNpv20YrMUSD >= 0 : proj.minDscr >= 1.25,
+    });
+  }
+
+  // Binary search breakeven PPA strike for target Equity IRR (35..260 $/MWh)
+  let breakevenPpaForTargetIrr: number | null = null;
+  let lo = 30;
+  let hi = 260;
+  const irrLo = evalAtStrike(lo, false).equityIrrAnnualPct;
+  const irrHi = evalAtStrike(hi, false).equityIrrAnnualPct;
+  if (irrHi !== null && irrHi >= ppa.targetEquityIrrPct) {
+    if (irrLo !== null && irrLo >= ppa.targetEquityIrrPct) {
+      breakevenPpaForTargetIrr = lo;
+    } else {
+      for (let iter = 0; iter < 18; iter++) {
+        const mid = (lo + hi) / 2;
+        const midIrr = evalAtStrike(mid, false).equityIrrAnnualPct;
+        if (midIrr !== null && midIrr >= ppa.targetEquityIrrPct) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      breakevenPpaForTargetIrr = Math.round(hi * 10) / 10;
+    }
+  }
+
+  // Binary search minimum bankable PPA for Min DSCR >= 1.25×
+  let minBankablePpaForDscr125: number | null = null;
+  const dLo = evalAtStrike(30, true).minDscr;
+  const dHi = evalAtStrike(260, true).minDscr;
+  if (dHi !== null && dHi >= 1.25) {
+    let a = 30;
+    let b = 260;
+    if (dLo !== null && dLo >= 1.25) {
+      minBankablePpaForDscr125 = 30;
+    } else {
+      for (let iter = 0; iter < 18; iter++) {
+        const mid = (a + b) / 2;
+        const md = evalAtStrike(mid, true).minDscr;
+        if (md !== null && md >= 1.25) b = mid;
+        else a = mid;
+      }
+      minBankablePpaForDscr125 = Math.round(b * 10) / 10;
+    }
+  }
+
+  const contractSharePct = Math.min(100, Math.round((Math.min(20, ppa.ppaTenorYr) / 20) * 100));
+  const annualPpaRevenueMUSD = Math.max(
+    0,
+    (economics.annualServedMWh * effectiveStrike) / 1e6 - annualPenaltyMUSD,
+  );
+
+  return {
+    effectiveBlendedTariffUSDPerMWh: effectiveStrike,
+    annualPpaRevenueMUSD,
+    annualCurtailmentPenaltyMUSD: annualPenaltyMUSD,
+    breakevenPpaForTargetIrr,
+    minBankablePpaForDscr125,
+    baseProjection,
+    strikeSweep,
+    contractSharePct,
+  };
+}
+

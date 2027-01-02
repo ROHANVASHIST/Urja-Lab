@@ -25,8 +25,9 @@ import {
 } from '../physics/technoEconomics';
 import { BuilderCashflowTab } from './BuilderCashflowTab';
 import { BuilderMonteCarloTab } from './BuilderMonteCarloTab';
+import { BuilderPpaTab } from './BuilderPpaTab';
 
-export type EconomicsModalTab = 'economics' | 'cashflow' | 'montecarlo' | 'sensitivity' | 'weather';
+export type EconomicsModalTab = 'economics' | 'cashflow' | 'ppa' | 'montecarlo' | 'sensitivity' | 'weather';
 
 interface BuilderEconomicsModalProps {
   initialTab: EconomicsModalTab;
@@ -294,6 +295,7 @@ export function BuilderEconomicsModal({
                 [
                   { id: 'economics', label: 'Economics & Carbon', icon: DollarSign },
                   { id: 'cashflow', label: '20-Yr Cashflow & DSCR', icon: TrendingUp },
+                  { id: 'ppa', label: 'PPA & Tariffs', icon: Zap },
                   { id: 'montecarlo', label: 'Monte Carlo Risk', icon: Activity },
                   { id: 'sensitivity', label: '2D Sensitivity', icon: Grid3x3 },
                   { id: 'weather', label: 'Custom 24h Day', icon: Sun },
@@ -1081,6 +1083,21 @@ export function BuilderEconomicsModal({
                 )}
               </div>
             </div>
+          )}
+
+          {/* PPA & TARIFF CONTRACT SENSITIVITY SUITE */}
+          {tab === 'ppa' && (
+            <BuilderPpaTab
+              economics={economics}
+              assumptions={assumptions}
+              onApplyTariff={(tariffUSDPerMWh, escalationPctYr) =>
+                onAssumptionsChange({
+                  ...assumptions,
+                  electricityTariffUSDPerMWh: tariffUSDPerMWh,
+                  tariffEscalationPctYr: escalationPctYr,
+                })
+              }
+            />
           )}
         </div>
 

@@ -66,10 +66,22 @@ import {
   evaluateNetworkEconomics,
 } from '../physics/technoEconomics';
 import { PortDef, PortType, SystemId } from '../physics/types';
+import {
+  SlidersHorizontal,
+  Columns2,
+} from 'lucide-react';
+import { DispatchWorkerPool } from '../physics/dispatchClient';
+import { BuilderCollabClient, CollabPeer, CollabStatus } from '../physics/collabClient';
+import { BuilderCollabPopover } from './BuilderCollabPopover';
 import { BuilderCompareModal } from './BuilderCompareModal';
 import { BuilderDispatchDock } from './BuilderDispatchDock';
 import { BuilderEconomicsModal, EconomicsModalTab } from './BuilderEconomicsModal';
+import { BuilderFlowCanvas, FlowParticleEdge } from './BuilderFlowCanvas';
+import { BuilderGlobalTab } from './BuilderGlobalTab';
+import { BuilderNodeQuickCard } from './BuilderNodeQuickCard';
 import { BuilderReportModal } from './BuilderReportModal';
+import { BuilderSplitInspectorDrawer } from './BuilderSplitInspectorDrawer';
+import { BuilderWiringDock } from './BuilderWiringDock';
 
 interface BuilderViewProps {
   onOpenSystemInLab: (systemId: SystemId, params?: Record<string, number>) => void;
@@ -125,7 +137,9 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(seedTopo.nodes[0]?.id ?? null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'selection' | 'network'>('selection');
+  const [inspectorTab, setInspectorTab] = useState<'selection' | 'network' | 'global'>('selection');
+  const [quickCardNodeId, setQuickCardNodeId] = useState<string | null>(null);
+  const [splitDrawerOpen, setSplitDrawerOpen] = useState(false);
 
   const [pendingWire, setPendingWire] = useState<{ nodeId: string; port: PortDef } | null>(null);
   const [mouseWorld, setMouseWorld] = useState<{ x: number; y: number } | null>(null);
@@ -164,14 +178,56 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const dragRef = useRef<{ nodeId: string; dx: number; dy: number; pushedHistory: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Viewport rect for LOD & particle culling
+  const [viewportRect, setViewportRect] = useState({ minX: 0, minY: 0, maxX: 1600, maxY: 1000 });
+
+  // Opt-in real-time collaboration state
+  const [collabStatus, setCollabStatus] = useState<CollabStatus>('disconnected');
+  const [collabDetail, setCollabDetail] = useState<string | undefined>(undefined);
+  const [collabRoomId, setCollabRoomId] = useState('');
+  const [collabPeers, setCollabPeers] = useState<CollabPeer[]>([]);
+  const collabRef = useRef<BuilderCollabClient | null>(null);
+  const applyingRemoteRef = useRef(false);
+
+  // Worker pool (lazily spawned ONLY while mounted in Builder)
+  const workerPoolRef = useRef<DispatchWorkerPool | null>(null);
+  useEffect(() => {
+    const pool = new DispatchWorkerPool();
+    workerPoolRef.current = pool;
+    return () => {
+      pool.dispose();
+      workerPoolRef.current = null;
+      collabRef.current?.disconnect();
+      collabRef.current = null;
+    };
+  }, []);
+
   const weatherProfile = useMemo(
     () => getWeatherProfile(profileId, customProfiles),
     [customProfiles, profileId],
   );
-  const dispatchSim = useMemo(
+  const syncDispatchSim = useMemo(
     () => simulateBuilder24h(nodes, edges, weatherProfile),
     [edges, nodes, weatherProfile],
   );
+  const [workerDispatchSim, setWorkerDispatchSim] = useState<ReturnType<typeof simulateBuilder24h> | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const pool = workerPoolRef.current;
+    if (!pool) return;
+    // Use IndexedDB cache + Worker pool for heavy multi-node networks (≥ 6 nodes)
+    if (nodes.length >= 6) {
+      void pool.simulate24hCached(nodes, edges, weatherProfile).then(({ sim }) => {
+        if (!cancelled) setWorkerDispatchSim(sim);
+      });
+    } else {
+      setWorkerDispatchSim(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [edges, nodes, weatherProfile]);
+  const dispatchSim = nodes.length >= 6 && workerDispatchSim ? workerDispatchSim : syncDispatchSim;
   const currentHourPoint = dispatchSim.hourly[Math.max(0, Math.min(23, Math.floor(dispatchHour)))];
 
   const effectiveNodes = useMemo(
@@ -242,6 +298,65 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
       setNotice((prev) => (prev?.text === text ? null : prev));
     }, 3400);
   }, []);
+
+  const handleJoinCollabRoom = useCallback(
+    (roomId: string, displayName: string) => {
+      if (!collabRef.current) {
+        collabRef.current = new BuilderCollabClient(
+          (ev) => {
+            if (ev.type === 'room:state') {
+              setCollabRoomId(ev.roomId);
+              setCollabPeers(ev.peers);
+              if (ev.nodes.length > 0) {
+                applyingRemoteRef.current = true;
+                setTopologyName(ev.topologyName);
+                setNodes(ev.nodes);
+                setEdges(ev.edges);
+              }
+            } else if (ev.type === 'presence:update') {
+              setCollabPeers(ev.peers);
+            } else if (ev.type === 'topology:replace') {
+              applyingRemoteRef.current = true;
+              setTopologyName(ev.topologyName);
+              setNodes(ev.nodes);
+              setEdges(ev.edges);
+            }
+          },
+          (st, detail) => {
+            setCollabStatus(st);
+            setCollabDetail(detail);
+          },
+        );
+      }
+      setCollabRoomId(roomId);
+      collabRef.current.connect(roomId, displayName, { topologyName, nodes, edges });
+    },
+    [edges, nodes, topologyName],
+  );
+
+  const handleLeaveCollabRoom = useCallback(() => {
+    collabRef.current?.disconnect();
+    setCollabPeers([]);
+    setCollabStatus('disconnected');
+  }, []);
+
+  // Broadcast topology edits when inside an active opt-in room (debounced to stay gentle on WS)
+  useEffect(() => {
+    if (collabStatus !== 'connected' || !collabRef.current) return;
+    if (applyingRemoteRef.current) {
+      applyingRemoteRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      collabRef.current?.sendTopologyReplace(topologyName, nodes, edges);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [collabStatus, edges, nodes, topologyName]);
+
+  useEffect(() => {
+    if (collabStatus !== 'connected' || !collabRef.current) return;
+    collabRef.current.sendSelection(selectedNodeId);
+  }, [collabStatus, selectedNodeId]);
 
   const handleUpdateEconAssumptions = useCallback((next: EconomicAssumptions) => {
     setEconAssumptions(next);
@@ -674,6 +789,43 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
     };
   }, [mouseWorld, nodes, pendingWire]);
 
+  const flowParticleEdges = useMemo<FlowParticleEdge[]>(() => {
+    const out: FlowParticleEdge[] = [];
+    for (const edge of edges) {
+      const edgeEval = network.edgeResults[edge.id];
+      if (!edgeEval || edgeEval.health === 'idle') continue;
+      const srcNode = nodes.find((n) => n.id === edge.fromNodeId);
+      const dstNode = nodes.find((n) => n.id === edge.toNodeId);
+      if (!srcNode || !dstNode) continue;
+      const srcPort = getNodePorts(srcNode.systemId).find((p) => p.id === edge.fromPortId);
+      const dstPort = getNodePorts(dstNode.systemId).find((p) => p.id === edge.toPortId);
+      if (!srcPort || !dstPort) continue;
+      const a = getPortAnchor(srcNode, srcPort, false);
+      const b = getPortAnchor(dstNode, dstPort, true);
+      const dx = Math.max(70, Math.abs(b.x - a.x) * 0.5);
+      const isOverload = edgeEval.health === 'overload';
+      const animDur = Math.max(1.2, Math.min(4.2, 3.6 - (edgeEval.utilizationPct / 100) * 1.4));
+      out.push({
+        id: edge.id,
+        ax: a.x,
+        ay: a.y,
+        c1x: a.x + dx,
+        c1y: a.y,
+        c2x: b.x - dx,
+        c2y: b.y,
+        bx: b.x,
+        by: b.y,
+        color: isOverload ? '#dc2626' : PORT_TYPE_META[edge.portType].color,
+        speed: 1 / animDur,
+        radius: isOverload ? 4.2 : 3.4,
+        overload: isOverload,
+      });
+    }
+    return out;
+  }, [edges, network.edgeResults, nodes]);
+
+  const lodCompact = zoom < 0.78;
+
   const maxCarrierVal = Math.max(
     0.01,
     ...(Object.values(network.carrierTotals) as number[]),
@@ -814,6 +966,27 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
             <ArrowLeftRight className="h-3 w-3" />
             Compare
           </button>
+          <button
+            type="button"
+            onClick={() => setSplitDrawerOpen((s) => !s)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              splitDrawerOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-800'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-blue-400 hover:text-blue-700'
+            }`}
+            title="Toggle side-by-side split block comparison inspector"
+          >
+            <Columns2 className="h-3 w-3" />
+            Split Inspect
+          </button>
+          <BuilderCollabPopover
+            status={collabStatus}
+            detail={collabDetail}
+            roomId={collabRoomId}
+            peers={collabPeers}
+            onJoin={handleJoinCollabRoom}
+            onLeave={handleLeaveCollabRoom}
+          />
           <button
             type="button"
             onClick={() => setReportOpen(true)}
@@ -1055,10 +1228,49 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           onPointerUp={() => {
             dragRef.current = null;
           }}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            setViewportRect({
+              minX: el.scrollLeft / zoom - 120,
+              minY: el.scrollTop / zoom - 120,
+              maxX: (el.scrollLeft + el.clientWidth) / zoom + 120,
+              maxY: (el.scrollTop + el.clientHeight) / zoom + 120,
+            });
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('application/urja-system')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+            }
+          }}
+          onDrop={(e) => {
+            const sysId = e.dataTransfer.getData('application/urja-system') as SystemId;
+            if (!sysId || !(sysId in SYSTEM_MODULES)) return;
+            e.preventDefault();
+            const pt = toWorldCoords(e.clientX, e.clientY);
+            pushHistory(nodes, edges);
+            const mod = SYSTEM_MODULES[sysId];
+            const count = nodes.filter((n) => n.systemId === sysId).length + 1;
+            const newNode: BuilderNodeRecord = {
+              id: `n-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+              systemId: sysId,
+              label: count > 1 ? `${mod.shortName} ${count}` : mod.shortName,
+              x: Math.max(20, snap(pt.x - NODE_WIDTH / 2, snapEnabled)),
+              y: Math.max(20, snap(pt.y - 40, snapEnabled)),
+              params: defaultParamsForSystem(sysId),
+              faultMode: 'nominal',
+            };
+            setNodes((prev) => [...prev, newNode]);
+            setSelectedNodeId(newNode.id);
+            setSelectedEdgeId(null);
+            setInspectorTab('selection');
+            showNotice('info', `Dropped ${mod.shortName} onto canvas`);
+          }}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setPendingWire(null);
               setMouseWorld(null);
+              setQuickCardNodeId(null);
             }
           }}
           className="lab-scroll relative flex-1 overflow-auto bg-[#eaeff4]"
@@ -1114,22 +1326,6 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                     <circle cx={a.x} cy={a.y} r={3.5} fill={strokeColor} />
                     <circle cx={b.x} cy={b.y} r={4.2} fill={strokeColor} />
 
-                    {animateFlows && !isIdle && (
-                      <>
-                        <circle r={isOverload ? 4.2 : 3.4} fill={strokeColor}>
-                          <animateMotion dur={`${animDur}s`} repeatCount="indefinite" path={pathD} />
-                        </circle>
-                        <circle r={isOverload ? 3.5 : 2.8} fill="#ffffff" stroke={strokeColor} strokeWidth={1.2}>
-                          <animateMotion
-                            dur={`${animDur}s`}
-                            begin={`${animDur / 2}s`}
-                            repeatCount="indefinite"
-                            path={pathD}
-                          />
-                        </circle>
-                      </>
-                    )}
-
                     <foreignObject x={mx - 58} y={my - 12} width={116} height={26} className="overflow-visible">
                       <div
                         className={`pointer-events-auto flex items-center justify-center gap-1 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold shadow-xs whitespace-nowrap cursor-pointer ${
@@ -1183,7 +1379,48 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
               )}
             </svg>
 
-            {/* Draggable System Blocks */}
+            {/* GPU-accelerated Canvas particle flow layer with viewport culling */}
+            <BuilderFlowCanvas
+              width={canvasBounds.width}
+              height={canvasBounds.height}
+              edges={flowParticleEdges}
+              active={animateFlows}
+              viewport={viewportRect}
+            />
+
+            {/* Floating Quick Inspector Card above active node */}
+            {quickCardNodeId && (() => {
+              const qNode = nodes.find((n) => n.id === quickCardNodeId);
+              if (!qNode) return null;
+              return (
+                <BuilderNodeQuickCard
+                  node={qNode}
+                  primaryValue={network.nodeResults[qNode.id]?.primaryValue}
+                  onUpdateParam={(nodeId, paramId, val) => {
+                    setNodes((prev) =>
+                      prev.map((n) =>
+                        n.id === nodeId ? { ...n, params: { ...n.params, [paramId]: val } } : n,
+                      ),
+                    );
+                  }}
+                  onUpdateFault={(nodeId, faultMode) => {
+                    pushHistory(nodes, edges);
+                    setNodes((prev) =>
+                      prev.map((n) => (n.id === nodeId ? { ...n, faultMode } : n)),
+                    );
+                  }}
+                  onOpenFullInspector={(nodeId) => {
+                    setSelectedNodeId(nodeId);
+                    setSelectedEdgeId(null);
+                    setInspectorTab('selection');
+                    setQuickCardNodeId(null);
+                  }}
+                  onClose={() => setQuickCardNodeId(null)}
+                />
+              );
+            })()}
+
+            {/* Draggable System Blocks (LOD compact mode when zoomed out) */}
             {nodes.map((node) => {
               const mod = SYSTEM_MODULES[node.systemId];
               const ports = getNodePorts(node.systemId);
@@ -1238,14 +1475,31 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                         {mod.shortName} · Stage {(nr?.topoDepth ?? 0) + 1}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteNode(node.id)}
-                      className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                      title="Remove block"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setQuickCardNodeId((cur) => (cur === node.id ? null : node.id));
+                        }}
+                        className={`rounded p-0.5 cursor-pointer ${
+                          quickCardNodeId === node.id
+                            ? 'bg-blue-100 text-blue-700'
+                            : 'text-slate-400 hover:bg-blue-50 hover:text-blue-700'
+                        }`}
+                        title="Toggle floating parameter card"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteNode(node.id)}
+                        className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                        title="Remove block"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Live Primary Metric + Relative Load Bar */}
@@ -1270,7 +1524,8 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                     </div>
                   </div>
 
-                  {/* Typed Port Rows */}
+                  {/* Typed Port Rows (collapsed label detail in LOD zoom-out mode) */}
+                  {!lodCompact && (
                   <div className="py-1">
                     {ports.map((port) => {
                       const meta = PORT_TYPE_META[port.type];
@@ -1318,6 +1573,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                       );
                     })}
                   </div>
+                  )}
                 </div>
               );
             })}
@@ -1352,7 +1608,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
               role="tab"
               aria-selected={inspectorTab === 'network'}
               onClick={() => setInspectorTab('network')}
-              className={`relative pb-2 text-xs font-semibold cursor-pointer ${
+              className={`relative mr-4 pb-2 text-xs font-semibold cursor-pointer ${
                 inspectorTab === 'network' ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
@@ -1363,6 +1619,20 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                 </span>
               )}
               {inspectorTab === 'network' && (
+                <span className="absolute right-0 bottom-0 left-0 h-[2px] bg-blue-700" />
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === 'global'}
+              onClick={() => setInspectorTab('global')}
+              className={`relative pb-2 text-xs font-semibold cursor-pointer ${
+                inspectorTab === 'global' ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              Global
+              {inspectorTab === 'global' && (
                 <span className="absolute right-0 bottom-0 left-0 h-[2px] bg-blue-700" />
               )}
             </button>
@@ -2111,9 +2381,48 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                 </div>
               </div>
             )}
+
+            {/* GLOBAL NETWORK PARAMETERS & AUTO-SCALING SOLVERS */}
+            {inspectorTab === 'global' && (
+              <BuilderGlobalTab
+                nodes={nodes}
+                edges={edges}
+                weatherProfile={weatherProfile}
+                customProfiles={customProfiles}
+                onSelectProfile={setProfileId}
+                onApplyNodes={(nextNodes, note) => {
+                  pushHistory(nodes, edges);
+                  setNodes(nextNodes);
+                  showNotice('info', note);
+                }}
+              />
+            )}
           </div>
         </aside>
       </div>
+
+      {/* Side-by-Side Split Comparison Inspector Drawer */}
+      {splitDrawerOpen && (
+        <BuilderSplitInspectorDrawer
+          nodes={nodes}
+          network={network}
+          economics={networkEcon}
+          onUpdateParam={(nodeId, paramId, val) => {
+            setNodes((prev) =>
+              prev.map((n) =>
+                n.id === nodeId ? { ...n, params: { ...n.params, [paramId]: val } } : n,
+              ),
+            );
+          }}
+          onClose={() => setSplitDrawerOpen(false)}
+        />
+      )}
+
+      {/* Drag-and-Drop Wiring Dock with Instant 24h Sparkline Preview */}
+      <BuilderWiringDock
+        weatherProfile={weatherProfile}
+        onAddSystem={handleAddBlock}
+      />
 
       {/* Collapsible 24-Hour Weather & Demand Dispatch Dock */}
       <BuilderDispatchDock
@@ -2198,6 +2507,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           network={network}
           simulation={dispatchSim}
           economics={networkEcon}
+          assumptions={econAssumptions}
           suggestions={autoSizeSuggestions}
           onClose={() => setReportOpen(false)}
         />

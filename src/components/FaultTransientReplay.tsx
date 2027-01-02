@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, FastForward, Pause, Play, Radio, RotateCcw } from 'lucide-react';
-import { useMemo, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, Radio, RotateCcw } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { ActiveFault, ChannelDef, SimulationOutput } from '../physics/types';
 
 export interface ReplayFrame {
@@ -41,6 +41,14 @@ export function FaultTransientReplay({
 }: FaultTransientReplayProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const draggingRef = useRef(false);
+  const [hiddenChannels, setHiddenChannels] = useState<Record<string, boolean>>({});
+  const [showEnvelope, setShowEnvelope] = useState(true);
+
+  const visibleChannels = useMemo(
+    () => channels.filter((c) => !hiddenChannels[c.key]),
+    [channels, hiddenChannels],
+  );
+  const activeChannels = visibleChannels.length > 0 ? visibleChannels : channels.slice(0, 1);
 
   const isReplaying = replayIdx !== null && frames.length > 0;
   const cursorIdx = isReplaying
@@ -48,13 +56,12 @@ export function FaultTransientReplay({
     : Math.max(0, frames.length - 1);
   const activeFrame = frames[cursorIdx];
 
-  // Compute transient response metrics for the primary channel around the latest fault event
+  // Compute transient response + stability metrics for the primary channel around the latest fault event
   const transientMetrics = useMemo(() => {
-    if (frames.length < 3 || channels.length === 0) return null;
-    const ch = channels[0];
+    if (frames.length < 3 || activeChannels.length === 0) return null;
+    const ch = activeChannels[0];
     const latestFault = faultEvents[faultEvents.length - 1];
 
-    // Pre-fault baseline: average of up to 8 samples immediately preceding latestFault (or first 5 frames)
     const preFrames = latestFault
       ? frames.filter((f) => f.t < latestFault.startedAt && f.t >= latestFault.startedAt - 2.5)
       : frames.slice(0, Math.min(5, frames.length));
@@ -72,6 +79,7 @@ export function FaultTransientReplay({
     let peakSignedDelta = 0;
     let peakAtT = scopeFrames[0].t;
     let maxSlew = 0;
+    let postOppDelta = 0;
 
     for (let i = 0; i < scopeFrames.length; i++) {
       const f = scopeFrames[i];
@@ -89,8 +97,29 @@ export function FaultTransientReplay({
       }
     }
 
-    // Settling time after fault end (or after peak if still faulted): within +-3% of baseline (min abs tol)
+    // Track opposite-sign rebound after peak to estimate overshoot & damping ratio ζ
+    for (const f of scopeFrames) {
+      if (f.t <= peakAtT) continue;
+      const d = (f.output.channels[ch.key] ?? 0) - baseline;
+      if (peakSignedDelta !== 0 && Math.sign(d) === -Math.sign(peakSignedDelta)) {
+        postOppDelta = Math.max(postOppDelta, Math.abs(d));
+      }
+    }
+
+    const overshootPct =
+      Math.abs(baseline) > 1e-3 ? (maxAbsDelta / Math.abs(baseline)) * 100 : 0;
+
+    let dampingRatio: number | null = null;
+    if (maxAbsDelta > 1e-3 && postOppDelta > 1e-4) {
+      const ratio = Math.min(0.95, Math.max(0.01, postOppDelta / maxAbsDelta));
+      const lnR = Math.log(ratio);
+      dampingRatio = Math.max(0.05, Math.min(1.0, -lnR / Math.sqrt(Math.PI * Math.PI + lnR * lnR)));
+    } else if (latestFault && maxAbsDelta > 1e-3) {
+      dampingRatio = 1.0; // overdamped / critically damped recovery
+    }
+
     let settleTimeSec: number | null = null;
+    let settledAtT: number | null = null;
     if (latestFault) {
       const tol = Math.max(Math.abs(baseline) * 0.03, 0.05);
       const afterEnd = frames.filter((f) => f.t >= latestFault.endsAt);
@@ -103,12 +132,21 @@ export function FaultTransientReplay({
           return -1;
         })();
         if (lastIdxOutside === -1) {
-          settleTimeSec = Math.max(0, afterEnd[0].t - latestFault.startedAt);
+          settledAtT = afterEnd[0].t;
+          settleTimeSec = Math.max(0, settledAtT - latestFault.startedAt);
         } else if (lastIdxOutside < afterEnd.length - 2) {
-          settleTimeSec = Math.max(0, afterEnd[lastIdxOutside + 1].t - latestFault.startedAt);
+          settledAtT = afterEnd[lastIdxOutside + 1].t;
+          settleTimeSec = Math.max(0, settledAtT - latestFault.startedAt);
         }
       }
     }
+
+    const stabilityGrade =
+      overshootPct > 35 || (dampingRatio !== null && dampingRatio < 0.25)
+        ? 'Marginal'
+        : overshootPct > 15 || (dampingRatio !== null && dampingRatio < 0.5)
+          ? 'Watch'
+          : 'Stable';
 
     return {
       channel: ch,
@@ -116,13 +154,37 @@ export function FaultTransientReplay({
       peakSignedDelta,
       peakAtT,
       maxSlew,
+      overshootPct,
+      dampingRatio,
       settleTimeSec,
+      settledAtT,
+      stabilityGrade,
       hasFaultRef: Boolean(latestFault),
     };
-  }, [channels, faultEvents, frames]);
+  }, [activeChannels, faultEvents, frames]);
+
+  const handleExportCsv = () => {
+    if (frames.length === 0) return;
+    const cols = ['time_s', ...channels.map((c) => `${c.key}_${c.unit}`), 'active_faults'];
+    const lines = [cols.join(',')];
+    for (const f of frames) {
+      const row = [
+        f.t.toFixed(3),
+        ...channels.map((c) => (f.output.channels[c.key] ?? 0).toFixed(4)),
+        `"${f.activeFaults.map((af) => af.id).join(';')}"`,
+      ];
+      lines.push(row.join(','));
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'urja-lab-transient-trace.csv';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
 
   const W = 340;
-  const H = 148;
+  const H = 152;
   const padL = 34;
   const padR = 10;
   const padT = 18;
@@ -136,7 +198,7 @@ export function FaultTransientReplay({
   let yMin = Infinity;
   let yMax = -Infinity;
   for (const f of frames) {
-    for (const ch of channels) {
+    for (const ch of activeChannels) {
       const v = f.output.channels[ch.key];
       if (Number.isFinite(v)) {
         if (v < yMin) yMin = v;
@@ -196,41 +258,64 @@ export function FaultTransientReplay({
     <div className="space-y-3 border-t border-slate-200 pt-4">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h4 className="text-xs font-semibold text-slate-900">Fault Transient Replay Timeline</h4>
+          <h4 className="text-xs font-semibold text-slate-900">Fault Transient Stability Replay</h4>
           <p className="text-[10.5px] text-slate-500">
-            Click or scrub timeline to replay 3D thermal, stress & channel states frame-by-frame.
+            Scrub frame-by-frame with ±3% stability envelope, damping ζ, and CSV export.
           </p>
         </div>
-        {isReplaying ? (
+        <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={onReturnToLive}
-            className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-blue-800 cursor-pointer whitespace-nowrap shrink-0"
+            onClick={handleExportCsv}
+            disabled={frames.length < 2}
+            title="Export transient waveform trace as CSV"
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
-            <Radio className="h-3 w-3" />
-            Go Live
+            <Download className="h-3 w-3" />
+            CSV
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onClearHistory}
-            title="Clear recorded replay buffer"
-            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset Scope
-          </button>
-        )}
+          {isReplaying ? (
+            <button
+              type="button"
+              onClick={onReturnToLive}
+              className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-blue-800 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Radio className="h-3 w-3" />
+              Live
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClearHistory}
+              title="Clear recorded replay buffer"
+              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Interactive Scrubbing Oscilloscope SVG with Shaded Fault Event Bands */}
+      {/* Interactive Scrubbing Oscilloscope SVG with Stability Envelope & Channel Toggles */}
       <div className="rounded-lg border border-slate-200 bg-white p-2">
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 text-[10px]">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {channels.map((ch) => {
+              const hidden = Boolean(hiddenChannels[ch.key]);
               const val = activeFrame?.output.channels[ch.key];
               return (
-                <span key={ch.key} className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-700">
+                <button
+                  key={ch.key}
+                  type="button"
+                  onClick={() =>
+                    setHiddenChannels((prev) => ({ ...prev, [ch.key]: !prev[ch.key] }))
+                  }
+                  className={`inline-flex items-center gap-1 rounded px-1 py-0.5 font-mono tabular-nums cursor-pointer transition-opacity ${
+                    hidden ? 'opacity-35 line-through' : 'hover:bg-slate-100'
+                  }`}
+                  title={hidden ? `Show ${ch.label}` : `Hide ${ch.label}`}
+                >
                   <span className="h-1.5 w-2.5 rounded-[1px]" style={{ backgroundColor: ch.color }} />
                   <span className="font-sans text-slate-500">{ch.label}</span>
                   {val !== undefined && (
@@ -238,13 +323,25 @@ export function FaultTransientReplay({
                       {Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(2)}
                     </strong>
                   )}
-                </span>
+                </button>
               );
             })}
           </div>
-          <span className="font-mono text-[10px] font-semibold tabular-nums text-blue-700">
-            {activeFrame ? `t = ${activeFrame.t.toFixed(1)}s` : '—'}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowEnvelope((s) => !s)}
+              className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-medium cursor-pointer ${
+                showEnvelope ? 'bg-teal-50 text-teal-800 border border-teal-200' : 'text-slate-400 hover:text-slate-700'
+              }`}
+              title="Toggle ±3% stability settling band"
+            >
+              ±3% Band
+            </button>
+            <span className="font-mono text-[10px] font-semibold tabular-nums text-blue-700">
+              {activeFrame ? `t=${activeFrame.t.toFixed(1)}s` : '—'}
+            </span>
+          </div>
         </div>
 
         {frames.length < 2 ? (
@@ -283,6 +380,23 @@ export function FaultTransientReplay({
               );
             })}
 
+            {/* ±3% Stability Envelope Band */}
+            {showEnvelope && transientMetrics && (() => {
+              const tol = Math.max(Math.abs(transientMetrics.baseline) * 0.03, 0.05);
+              const yTop = Math.max(padT, sy(transientMetrics.baseline + tol));
+              const yBot = Math.min(padT + innerH, sy(transientMetrics.baseline - tol));
+              return (
+                <rect
+                  x={padL}
+                  y={yTop}
+                  width={innerW}
+                  height={Math.max(2, yBot - yTop)}
+                  fill="#0d9488"
+                  fillOpacity="0.11"
+                />
+              );
+            })()}
+
             {/* Shaded Fault Event Bands */}
             {visibleFaults.map((ev) => {
               const x1 = Math.max(padL, sx(Math.max(tMin, ev.startedAt)));
@@ -293,14 +407,39 @@ export function FaultTransientReplay({
                   <rect x={x1} y={padT} width={bandW} height={innerH} fill="#f59e0b" fillOpacity="0.16" />
                   <line x1={x1} y1={padT} x2={x1} y2={padT + innerH} stroke="#d97706" strokeWidth="1.2" strokeDasharray="3 2" />
                   <text x={Math.min(W - padR - 4, x1 + 3)} y={padT - 5} className="fill-amber-800 font-mono text-[7.5px] font-semibold">
-                    ⚡ {ev.label}
+                    {ev.label}
                   </text>
                 </g>
               );
             })}
 
+            {/* Recovery Settled Marker */}
+            {transientMetrics?.settledAtT !== null &&
+              transientMetrics?.settledAtT !== undefined &&
+              transientMetrics.settledAtT >= tMin &&
+              transientMetrics.settledAtT <= tMax && (
+                <g>
+                  <line
+                    x1={sx(transientMetrics.settledAtT)}
+                    x2={sx(transientMetrics.settledAtT)}
+                    y1={padT}
+                    y2={padT + innerH}
+                    stroke="#0d9488"
+                    strokeWidth="1.1"
+                    strokeDasharray="2 2"
+                  />
+                  <text
+                    x={Math.min(W - padR - 2, sx(transientMetrics.settledAtT) + 2)}
+                    y={padT + innerH - 3}
+                    className="fill-teal-800 font-mono text-[7px] font-semibold"
+                  >
+                    Settled
+                  </text>
+                </g>
+              )}
+
             {/* Channel curves */}
-            {channels.map((ch) => {
+            {activeChannels.map((ch) => {
               const d = frames
                 .map((f, i) => `${i === 0 ? 'M' : 'L'} ${sx(f.t).toFixed(1)} ${sy(f.output.channels[ch.key] ?? 0).toFixed(1)}`)
                 .join(' ');
@@ -318,7 +457,7 @@ export function FaultTransientReplay({
                   stroke={isReplaying ? '#0f172a' : '#1d4ed8'}
                   strokeWidth="1.4"
                 />
-                {channels.map((ch) => (
+                {activeChannels.map((ch) => (
                   <circle
                     key={ch.key}
                     cx={sx(activeFrame.t)}
@@ -402,7 +541,7 @@ export function FaultTransientReplay({
         )}
       </div>
 
-      {/* Quantitative Transient Response Metrics */}
+      {/* Quantitative Transient Stability Metrics */}
       {transientMetrics && (
         <div className="grid grid-cols-2 gap-2 text-[10.5px]">
           <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
@@ -414,16 +553,25 @@ export function FaultTransientReplay({
             </div>
           </div>
           <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-            <div className="text-[9.5px] text-slate-500">Peak Excursion (@ {transientMetrics.peakAtT.toFixed(1)}s)</div>
+            <div className="text-[9.5px] text-slate-500">Peak Excursion ({transientMetrics.overshootPct.toFixed(1)}%)</div>
             <div className="font-mono font-semibold tabular-nums text-amber-800">
               {transientMetrics.peakSignedDelta >= 0 ? '+' : ''}
               {transientMetrics.peakSignedDelta.toFixed(2)} {transientMetrics.channel.unit}
             </div>
           </div>
           <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-            <div className="text-[9.5px] text-slate-500">Max Slew Rate |d/dt|</div>
-            <div className="font-mono font-semibold tabular-nums text-slate-900">
-              {transientMetrics.maxSlew.toFixed(2)} {transientMetrics.channel.unit}/s
+            <div className="text-[9.5px] text-slate-500">Damping ζ / Envelope</div>
+            <div
+              className={`font-mono font-semibold tabular-nums ${
+                transientMetrics.stabilityGrade === 'Stable'
+                  ? 'text-teal-700'
+                  : transientMetrics.stabilityGrade === 'Watch'
+                    ? 'text-amber-700'
+                    : 'text-red-700'
+              }`}
+            >
+              {transientMetrics.dampingRatio !== null ? transientMetrics.dampingRatio.toFixed(2) : '—'} ·{' '}
+              {transientMetrics.stabilityGrade}
             </div>
           </div>
           <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
@@ -435,6 +583,12 @@ export function FaultTransientReplay({
                   ? 'Settling…'
                   : 'No Fault Yet'}
             </div>
+          </div>
+          <div className="col-span-2 flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1">
+            <span className="text-[9.5px] text-slate-500">Max Slew Rate |d/dt| (@ {transientMetrics.peakAtT.toFixed(1)}s peak)</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-900">
+              {transientMetrics.maxSlew.toFixed(2)} {transientMetrics.channel.unit}/s
+            </span>
           </div>
         </div>
       )}
@@ -465,3 +619,4 @@ export function FaultTransientReplay({
     </div>
   );
 }
+
