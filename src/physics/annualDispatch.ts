@@ -1,4 +1,6 @@
 import { evaluateBuilderNetwork } from './builderEngine';
+import type { CityPreset } from './cityPresets';
+import type { ImportedHourlyProfile } from './csvProfileImport';
 import type { BuilderEdgeRecord, BuilderNodeRecord } from './storage';
 import type { SystemId } from './types';
 
@@ -52,19 +54,37 @@ export interface Annual8760Result {
   /** Load Duration Curve (96 sorted percentile points) in MW */
   ldcDemandMW: number[];
   ldcNetLoadMW: number[];
+  sourceLabel: string;
   elapsedMs: number;
+}
+
+export interface AnnualDispatchOptions {
+  city?: CityPreset | null;
+  customCsv?: ImportedHourlyProfile | null;
 }
 
 /**
  * Deterministic 8,760-hour coupled annual energy dispatch with short-duration battery
  * and long-duration seasonal storage carryover (pumped hydro / thermal / H2).
+ * Supports real-world city monthly profiles and imported 24h/168h/8,760h CSV curves.
  */
 export function simulateAnnual8760(
   nodes: BuilderNodeRecord[],
   edges: BuilderEdgeRecord[],
+  options?: AnnualDispatchOptions,
 ): Annual8760Result {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const net = evaluateBuilderNetwork(nodes, edges);
+  const city = options?.city ?? null;
+  const csv = options?.customCsv ?? null;
+  const activeMonthSolar = city?.monthlySolar ?? MONTH_SOLAR;
+  const activeMonthWind = city?.monthlyWind ?? MONTH_WIND;
+  const activeMonthDemand = city?.monthlyDemand ?? MONTH_DEMAND;
+  const sourceLabel = csv
+    ? `CSV: ${csv.fileName} (${csv.rawRows} rows)`
+    : city
+      ? `${city.name}, ${city.country}`
+      : 'Baseline Temperate';
 
   let solarMW = 0;
   let windMW = 0;
@@ -142,19 +162,29 @@ export function simulateAnnual8760(
       const weekendFactor = (dayOfYear % 7 === 5 || dayOfYear % 7 === 6) ? 0.90 : 1.03;
 
       for (let h = 0; h < 24; h++) {
-        // Diurnal solar bell
+        const hourOfYear = dayOfYear * 24 + h;
+        // Diurnal solar bell (or imported CSV factor)
         const sunRaw = Math.max(0, Math.sin(((h - 5.5) / 13) * Math.PI));
-        const solF = sunRaw * MONTH_SOLAR[m] * cloudWave;
-        // Diurnal wind profile (slight evening boost)
+        const solF =
+          csv && csv.hasSolar
+            ? csv.solarFactor[hourOfYear] * (csv.rawRows < 720 ? activeMonthSolar[m] : 1)
+            : sunRaw * activeMonthSolar[m] * cloudWave;
+        // Diurnal wind profile (or imported CSV factor)
         const windDiurnal = 0.86 + 0.22 * Math.sin(((h - 14) / 24) * Math.PI * 2);
-        const wndF = windDiurnal * MONTH_WIND[m] * windWave;
-        // Diurnal demand curve
+        const wndF =
+          csv && csv.hasWind
+            ? csv.windFactor[hourOfYear] * (csv.rawRows < 720 ? activeMonthWind[m] : 1)
+            : windDiurnal * activeMonthWind[m] * windWave;
+        // Diurnal demand curve (or imported CSV factor)
         const demMorning = Math.exp(-Math.pow((h - 9) / 3.8, 2)) * 0.22;
         const demEvening = Math.exp(-Math.pow((h - 19) / 3.6, 2)) * 0.34;
-        const demF = (0.68 + demMorning + demEvening) * MONTH_DEMAND[m] * weekendFactor;
+        const demF =
+          csv && csv.hasDemand
+            ? csv.demandFactor[hourOfYear] * (csv.rawRows < 720 ? activeMonthDemand[m] : 1)
+            : (0.68 + demMorning + demEvening) * activeMonthDemand[m] * weekendFactor;
 
-        const gSol = solarMW * Math.min(1.15, solF);
-        const gWnd = windMW * Math.min(1.25, wndF);
+        const gSol = solarMW * Math.min(1.25, solF);
+        const gWnd = windMW * Math.min(1.3, wndF);
         const demand = baseDemandMW * demF;
         const ren = gSol + gWnd;
         const resAfterRen = Math.max(0, demand - ren);
@@ -277,6 +307,7 @@ export function simulateAnnual8760(
     dailySeasonalSoc,
     ldcDemandMW,
     ldcNetLoadMW,
+    sourceLabel,
     elapsedMs,
   };
 }

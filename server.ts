@@ -97,16 +97,37 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, activeRooms: rooms.size });
 });
 
-// Serve pre-built single-bundle dist assets for minimal HTTP requests (rate-limit safe).
+// Serve hashed assets with immutable caching; never cache index.html so rebuilds never reference stale chunks.
 app.use(
-  express.static(DIST_DIR, {
-    maxAge: '1h',
+  '/assets',
+  express.static(path.join(DIST_DIR, 'assets'), {
+    maxAge: '1y',
+    immutable: true,
     etag: true,
   }),
 );
+app.use(
+  express.static(DIST_DIR, {
+    index: false,
+    maxAge: '1h',
+    etag: true,
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+      }
+    },
+  }),
+);
 
-// SPA fallback for client routes
-app.use((_req, res) => {
+// SPA fallback for client routes only; return 404 for missing asset/module files
+app.use((req, res) => {
+  if (req.path.startsWith('/assets/') || /\.(js|mjs|css|map|png|jpe?g|svg|webp|ico|woff2?)$/i.test(req.path)) {
+    res.status(404).type('text/plain').send('Asset not found');
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
   res.sendFile(path.join(DIST_DIR, 'index.html'));
 });
 

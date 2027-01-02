@@ -14,6 +14,7 @@ import {
   Eye,
   Flame,
   Gauge,
+  Keyboard,
   Layers,
   MapPin,
   MoveRight,
@@ -24,6 +25,7 @@ import {
   RotateCcw,
   Scissors,
   Search,
+  Sun,
   Wind,
   Zap,
 } from 'lucide-react';
@@ -33,6 +35,12 @@ import type { InspectorTab } from './components/InspectorPanel';
 import { LandingPage } from './components/LandingPage';
 import { UrjaLabLogo } from './components/UrjaLabLogo';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
+import {
+  CITY_PRESETS,
+  getCityLabParamOverrides,
+  getCityPreset,
+  WeatherCondition,
+} from './physics/cityPresets';
 import { PhysicsEngineClient, PhysicsSnapshot } from './physics/engineClient';
 import { SYSTEM_FLOW_STAGES } from './physics/flowStages';
 import {
@@ -72,6 +80,9 @@ const EnergyViewport = lazyRetry(() =>
 );
 const InspectorPanel = lazyRetry(() =>
   import('./components/InspectorPanel').then((m) => ({ default: m.InspectorPanel })),
+);
+const KeyboardShortcutsModal = lazyRetry(() =>
+  import('./components/KeyboardShortcutsModal').then((m) => ({ default: m.KeyboardShortcutsModal })),
 );
 const LibraryView = lazyRetry(() =>
   import('./components/LibraryView').then((m) => ({ default: m.LibraryView })),
@@ -144,6 +155,11 @@ export default function App() {
   const [dualCompare, setDualCompare] = useState(false);
   const [compareSystemId, setCompareSystemId] = useState<SystemId>('solar-pv');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [activeCityId, setActiveCityId] = useState<string>('');
+  const [timeOfDay, setTimeOfDay] = useState<number>(12.5);
+  const [weatherCond, setWeatherCond] = useState<WeatherCondition>('clear');
+  const [atmOpen, setAtmOpen] = useState(false);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('off');
   const [showHudGauges, setShowHudGauges] = useState(false);
   const [resetCamToken, setResetCamToken] = useState(0);
@@ -188,17 +204,86 @@ export default function App() {
     return () => window.removeEventListener('mousedown', onDocClick);
   }, [switcherOpen]);
 
-  // Global Ctrl+K / Cmd+K Command Palette hotkey
+  // Global Ctrl+K / Cmd+K palette, ? cheatsheet, and crisp 3D Lab shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((open) => !open);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
+        return;
+      }
+      if (view !== 'lab' || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (k === 'c') {
+        setCutaway((c) => !c);
+      } else if (k === 'e') {
+        setExplodeFactor((v) => (v > 0.05 ? 0 : 0.75));
+      } else if (k === 'f') {
+        setShowFlows((f) => !f);
+      } else if (k === 'a') {
+        setShowFlows(true);
+        setShowFlowArrows((a) => !a);
+      } else if (k === 'p') {
+        setShowPins((p) => !p);
+      } else if (k === 't') {
+        setOverlayMode((m) => (m === 'thermal' ? 'off' : 'thermal'));
+      } else if (k === 's') {
+        setOverlayMode((m) => (m === 'stress' ? 'off' : 'stress'));
+      } else if (k === 'd') {
+        setDualCompare((d) => !d);
+      } else if (k === 'r') {
+        setResetCamToken((t) => t + 1);
+      } else if (k === 'h') {
+        setDockOpen((d) => !d);
+      } else if (k === '1') {
+        setCameraPreset({ id: 'iso', token: Date.now() });
+      } else if (k === '2') {
+        setCameraPreset({ id: 'front', token: Date.now() });
+      } else if (k === '3') {
+        setCameraPreset({ id: 'top', token: Date.now() });
+      } else if (k === '4') {
+        setCameraPreset({ id: 'close', token: Date.now() });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [view]);
+
+  const handleApplyCityPreset = useCallback(
+    (cityId: string) => {
+      setActiveCityId(cityId);
+      const city = getCityPreset(cityId);
+      if (!city) {
+        setTimeOfDay(12.5);
+        setWeatherCond('clear');
+        return;
+      }
+      setTimeOfDay(city.defaultTimeOfDay);
+      setWeatherCond(city.defaultWeather);
+      const available = SYSTEM_MODULES[systemId].parameters.map((p) => p.id);
+      const overrides = getCityLabParamOverrides(city, systemId, available);
+      if (Object.keys(overrides).length > 0) {
+        const next = { ...params, ...overrides };
+        setParams(next);
+        engineRef.current?.updateParams(next);
+      }
+    },
+    [params, systemId],
+  );
 
   // Lightweight synchronous snapshot for optional side-by-side Dual 3D Lab compare (zero extra worker)
   const compareModule = SYSTEM_MODULES[compareSystemId];
@@ -655,8 +740,8 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Quick command palette trigger + Export CSV */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Quick command palette, shortcuts cheatsheet, Export CSV */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -668,6 +753,15 @@ export default function App() {
             <kbd className="hidden sm:inline rounded border border-slate-200 bg-white px-1 font-mono text-[9.5px] text-slate-500">
               ⌘K
             </kbd>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="hidden sm:inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 shrink-0 cursor-pointer"
+            title="Keyboard shortcuts (?)"
+            aria-label="Open keyboard shortcuts"
+          >
+            <Keyboard className="h-4 w-4" />
           </button>
           <button
             type="button"
@@ -746,6 +840,7 @@ export default function App() {
                       explodeFactor={explodeFactor}
                       showPins={showPins}
                       cameraPreset={cameraPreset}
+                      atmosphere={{ timeOfDay, weather: weatherCond }}
                       playing={playing && !isReplaying}
                       overlayMode={overlayMode}
                       activeFaults={activeFaults}
@@ -775,6 +870,7 @@ export default function App() {
                         explodeFactor={explodeFactor}
                         showPins={showPins}
                         cameraPreset={cameraPreset}
+                        atmosphere={{ timeOfDay, weather: weatherCond }}
                         playing={playing && !isReplaying}
                         overlayMode={overlayMode}
                         resetToken={resetCamToken}
@@ -1041,11 +1137,114 @@ export default function App() {
                         ? 'border-rose-700 bg-rose-700 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
                     }`}
-                    title="Toggle live mechanical stress color overlay"
+                    title="Toggle live mechanical stress color overlay (S)"
                   >
                     <Activity className="h-3.5 w-3.5" />
                     Stress
                   </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setAtmOpen((o) => !o)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                        atmOpen || activeCityId || weatherCond !== 'clear' || Math.abs(timeOfDay - 12.5) > 2
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                      }`}
+                      title="City weather presets, time-of-day sun arc, and sky lighting"
+                    >
+                      <Sun className="h-3.5 w-3.5" />
+                      {activeCityId ? getCityPreset(activeCityId)?.name ?? 'Sky' : 'Sky'}
+                    </button>
+                    {atmOpen && (
+                      <div className="absolute top-full right-0 z-30 mt-1.5 w-64 rounded-lg border border-slate-200 bg-white p-3.5 shadow-xl space-y-3 text-xs">
+                        <div>
+                          <label className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+                            Real-World City Preset
+                          </label>
+                          <select
+                            value={activeCityId}
+                            onChange={(e) => handleApplyCityPreset(e.target.value)}
+                            className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
+                          >
+                            <option value="">Default Studio</option>
+                            {CITY_PRESETS.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}, {c.country} ({c.meanWindMs} m/s · {c.peakIrradianceWm2} W/m²)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-slate-700">Time of Day</span>
+                            <span className="font-mono font-semibold text-blue-700">
+                              {String(Math.floor(timeOfDay)).padStart(2, '0')}:
+                              {String(Math.round((timeOfDay % 1) * 60) % 60).padStart(2, '0')}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={23.9}
+                            step={0.25}
+                            value={timeOfDay}
+                            onChange={(e) => setTimeOfDay(Number(e.target.value))}
+                            className="mt-1.5 h-1.5 w-full cursor-pointer accent-amber-600"
+                          />
+                          <div className="mt-1.5 grid grid-cols-4 gap-1 text-[10px]">
+                            {(
+                              [
+                                ['Dawn', 6.5],
+                                ['Noon', 12.5],
+                                ['Dusk', 18.2],
+                                ['Night', 22.5],
+                              ] as const
+                            ).map(([lbl, hr]) => (
+                              <button
+                                key={lbl}
+                                type="button"
+                                onClick={() => setTimeOfDay(hr)}
+                                className="rounded border border-slate-200 py-0.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+                            Weather Sky
+                          </span>
+                          <div className="mt-1 grid grid-cols-2 gap-1 text-[10.5px]">
+                            {(
+                              [
+                                ['clear', 'Clear'],
+                                ['partly-cloudy', 'Cloudy'],
+                                ['overcast', 'Overcast'],
+                                ['storm', 'Storm'],
+                              ] as const
+                            ).map(([id, lbl]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => setWeatherCond(id)}
+                                className={`rounded border px-2 py-1 font-medium cursor-pointer ${
+                                  weatherCond === id
+                                    ? 'border-blue-700 bg-blue-50 text-blue-800'
+                                    : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => setShowHudGauges((g) => !g)}
@@ -1442,6 +1641,12 @@ export default function App() {
               else if (action === 'preset-close') setCameraPreset({ id: 'close', token: Date.now() });
             }}
           />
+        </Suspense>
+      )}
+      {/* Keyboard Shortcuts Cheatsheet Modal (?) */}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal onClose={() => setShortcutsOpen(false)} />
         </Suspense>
       )}
     </div>

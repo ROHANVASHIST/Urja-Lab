@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type { WeatherCondition } from '../physics/cityPresets';
 import { getPartFlowStages } from '../physics/flowStages';
 import { ActiveFault, OutputMetric, PartDoc, SystemId, WarningItem } from '../physics/types';
 import { buildEnergySystemScene, SceneHandle } from './builders';
@@ -22,10 +23,36 @@ import {
 const _tmpColor = new THREE.Color();
 const _tmpFaultColor = new THREE.Color('#dc2626');
 const _tmpPeakColor = new THREE.Color('#f59e0b');
+const _tmpSkyGoal = new THREE.Color();
+const _tmpKeyGoal = new THREE.Color();
+const _tmpHemiSkyGoal = new THREE.Color();
+const _tmpRimGoal = new THREE.Color();
+const _tmpGroundGoal = new THREE.Color();
+const _cSkyNight = new THREE.Color('#131d2e');
+const _cSkyDawn = new THREE.Color('#d8b498');
+const _cSkyDay = new THREE.Color('#eaeff4');
+const _cSkyOvercast = new THREE.Color('#c8d2dc');
+const _cSkyStorm = new THREE.Color('#64748b');
+const _cKeyNight = new THREE.Color('#8fb6ff');
+const _cKeyDawn = new THREE.Color('#ffb87a');
+const _cKeyDay = new THREE.Color('#fff5e4');
+const _cKeyOvercast = new THREE.Color('#dce6f2');
+const _cHemiNight = new THREE.Color('#2c4268');
+const _cHemiDay = new THREE.Color('#f0f6ff');
+const _cHemiDawn = new THREE.Color('#e8d4c5');
+const _cRimDay = new THREE.Color('#cfe2ff');
+const _cRimNight = new THREE.Color('#5a86c8');
+const _cGroundDay = new THREE.Color('#ffffff');
+const _cGroundNight = new THREE.Color('#64748b');
 const _meshBox = new THREE.Box3();
 const _projVec = new THREE.Vector3();
 
 export type CameraPresetId = 'iso' | 'front' | 'top' | 'close';
+
+export interface SceneAtmosphere {
+  timeOfDay: number; // 0..24
+  weather: WeatherCondition;
+}
 
 interface ExplodePartEntry {
   obj: THREE.Object3D;
@@ -64,6 +91,7 @@ interface EnergyViewportProps {
   explodeFactor?: number;
   showPins?: boolean;
   cameraPreset?: { id: CameraPresetId; token: number } | null;
+  atmosphere?: SceneAtmosphere;
   playing: boolean;
   overlayMode?: OverlayMode;
   /** @deprecated Prefer overlayMode */
@@ -105,6 +133,7 @@ export function EnergyViewport({
   explodeFactor = 0,
   showPins = false,
   cameraPreset = null,
+  atmosphere,
   playing,
   overlayMode,
   thermalOverlay = false,
@@ -138,6 +167,7 @@ export function EnergyViewport({
   const showFlowArrowsRef = useRef(showFlowArrows);
   const explodeFactorRef = useRef(explodeFactor);
   const showPinsRef = useRef(showPins);
+  const atmosphereRef = useRef<SceneAtmosphere | undefined>(atmosphere);
   const playingRef = useRef(playing);
   const overlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
   const activeFaultsRef = useRef<ActiveFault[]>(activeFaults);
@@ -170,6 +200,7 @@ export function EnergyViewport({
   showFlowArrowsRef.current = showFlowArrows;
   explodeFactorRef.current = explodeFactor;
   showPinsRef.current = showPins;
+  atmosphereRef.current = atmosphere;
   playingRef.current = playing;
   overlayModeRef.current = effectiveOverlayMode;
   activeFaultsRef.current = activeFaults;
@@ -395,6 +426,11 @@ export function EnergyViewport({
 
     let renderer: THREE.WebGLRenderer;
     let scene: THREE.Scene;
+    let sceneFog: THREE.Fog;
+    let groundMat: THREE.MeshStandardMaterial;
+    let hemi: THREE.HemisphereLight;
+    let keyLight: THREE.DirectionalLight;
+    let rimLight: THREE.DirectionalLight;
     let envTex: THREE.Texture;
     let textures: ProceduralTextureSet;
     let camera: THREE.PerspectiveCamera;
@@ -419,7 +455,8 @@ export function EnergyViewport({
 
       scene = new THREE.Scene();
       scene.background = new THREE.Color('#eaeff4');
-      scene.fog = new THREE.Fog('#eaeff4', 28, 76);
+      sceneFog = new THREE.Fog('#eaeff4', 28, 76);
+      scene.fog = sceneFog;
       rootSceneRef.current = scene;
 
       // Studio procedural environment map (RoomEnvironment) on EVERY device
@@ -433,13 +470,14 @@ export function EnergyViewport({
       texturesRef.current = textures;
 
       // Ground CAD Grid Floor extending smoothly into horizon fog
+      groundMat = new THREE.MeshStandardMaterial({
+        map: textures.groundGrid,
+        roughness: 0.92,
+        metalness: 0.02,
+      });
       const ground = new THREE.Mesh(
         new THREE.PlaneGeometry(140, 140),
-        new THREE.MeshStandardMaterial({
-          map: textures.groundGrid,
-          roughness: 0.92,
-          metalness: 0.02,
-        }),
+        groundMat,
       );
       ground.rotation.x = -Math.PI / 2;
       ground.position.y = 0;
@@ -447,11 +485,11 @@ export function EnergyViewport({
       scene.add(ground);
 
       // Warm/cool balanced 3-point studio lighting rig
-      const hemi = new THREE.HemisphereLight('#f0f6ff', '#cbd5e1', 1.15);
+      hemi = new THREE.HemisphereLight('#f0f6ff', '#cbd5e1', 1.15);
       hemi.position.set(0, 30, 0);
       scene.add(hemi);
 
-      const keyLight = new THREE.DirectionalLight('#fff5e4', 2.05);
+      keyLight = new THREE.DirectionalLight('#fff5e4', 2.05);
       keyLight.position.set(14, 22, 16);
       keyLight.castShadow = !isSoftwareGl;
       keyLight.shadow.mapSize.width = 2048;
@@ -466,7 +504,7 @@ export function EnergyViewport({
       keyLight.shadow.normalBias = 0.02;
       scene.add(keyLight);
 
-      const rimLight = new THREE.DirectionalLight('#cfe2ff', 0.85);
+      rimLight = new THREE.DirectionalLight('#cfe2ff', 0.85);
       rimLight.position.set(-14, 10, -14);
       scene.add(rimLight);
 
@@ -760,6 +798,64 @@ export function EnergyViewport({
       }
 
       controls.update();
+
+      // Dynamic Time-of-Day Solar Arc & Weather Atmosphere (zero GC)
+      const atm = atmosphereRef.current;
+      const tod = atm ? ((atm.timeOfDay % 24) + 24) % 24 : 12.5;
+      const wth = atm?.weather ?? 'clear';
+      // Normalized solar elevation: -1 (midnight) .. 0 (sunrise/sunset at 6h/18h) .. +1 (noon)
+      const sunAngle = ((tod - 6) / 12) * Math.PI;
+      const elev = Math.sin(sunAngle);
+      const dayAmt = Math.max(0, Math.min(1, (elev + 0.12) / 0.55));
+      const goldenAmt = Math.max(0, 1 - Math.abs(elev - 0.12) / 0.32) * (elev > -0.22 ? 1 : 0);
+
+      const weatherDim = wth === 'storm' ? 0.58 : wth === 'overcast' ? 0.78 : wth === 'partly-cloudy' ? 0.92 : 1.0;
+
+      // Sky & fog color blend
+      _tmpSkyGoal.copy(_cSkyNight).lerp(_cSkyDay, dayAmt);
+      if (goldenAmt > 0.01) _tmpSkyGoal.lerp(_cSkyDawn, goldenAmt * 0.58);
+      if (wth === 'overcast') _tmpSkyGoal.lerp(_cSkyOvercast, 0.65 * dayAmt);
+      else if (wth === 'partly-cloudy') _tmpSkyGoal.lerp(_cSkyOvercast, 0.25 * dayAmt);
+      else if (wth === 'storm') _tmpSkyGoal.lerp(_cSkyStorm, 0.72);
+
+      const dampK = Math.min(1, dt * 4.5);
+      if (scene.background instanceof THREE.Color) {
+        scene.background.lerp(_tmpSkyGoal, dampK);
+      }
+      sceneFog.color.lerp(_tmpSkyGoal, dampK);
+      const fogNearGoal = wth === 'storm' ? 18 : wth === 'overcast' ? 23 : 28;
+      const fogFarGoal = wth === 'storm' ? 52 : wth === 'overcast' ? 62 : 76;
+      sceneFog.near = THREE.MathUtils.lerp(sceneFog.near, fogNearGoal, dampK);
+      sceneFog.far = THREE.MathUtils.lerp(sceneFog.far, fogFarGoal, dampK);
+
+      // Sun / Moon arc position
+      const sunX = Math.cos(sunAngle) * -22;
+      const sunY = Math.max(6, Math.abs(elev) * 24 + 5);
+      const sunZ = elev >= 0 ? 15 : -12;
+      keyLight.position.x = THREE.MathUtils.lerp(keyLight.position.x, sunX, dampK);
+      keyLight.position.y = THREE.MathUtils.lerp(keyLight.position.y, sunY, dampK);
+      keyLight.position.z = THREE.MathUtils.lerp(keyLight.position.z, sunZ, dampK);
+
+      // Key, hemisphere, rim, and ground tints (keep night cool & legible for engineering clarity)
+      _tmpKeyGoal.copy(_cKeyNight).lerp(_cKeyDay, dayAmt);
+      if (goldenAmt > 0.01) _tmpKeyGoal.lerp(_cKeyDawn, goldenAmt * 0.72);
+      if (wth === 'overcast' || wth === 'storm') _tmpKeyGoal.lerp(_cKeyOvercast, 0.55);
+      keyLight.color.lerp(_tmpKeyGoal, dampK);
+      const keyIntGoal = (0.95 + dayAmt * 1.15) * weatherDim;
+      keyLight.intensity = THREE.MathUtils.lerp(keyLight.intensity, keyIntGoal, dampK);
+
+      _tmpHemiSkyGoal.copy(_cHemiNight).lerp(_cHemiDay, dayAmt);
+      if (goldenAmt > 0.01) _tmpHemiSkyGoal.lerp(_cHemiDawn, goldenAmt * 0.4);
+      hemi.color.lerp(_tmpHemiSkyGoal, dampK);
+      hemi.intensity = THREE.MathUtils.lerp(hemi.intensity, 0.78 + dayAmt * 0.42, dampK);
+
+      _tmpRimGoal.copy(_cRimNight).lerp(_cRimDay, dayAmt);
+      rimLight.color.lerp(_tmpRimGoal, dampK);
+      rimLight.intensity = THREE.MathUtils.lerp(rimLight.intensity, 0.72 + (1 - dayAmt) * 0.45, dampK);
+
+      _tmpGroundGoal.copy(_cGroundNight).lerp(_cGroundDay, 0.35 + dayAmt * 0.65);
+      if (wth === 'storm') _tmpGroundGoal.multiplyScalar(0.84);
+      groundMat.color.lerp(_tmpGroundGoal, dampK);
 
       if (sceneHandleRef.current) {
         sceneHandleRef.current.update(
