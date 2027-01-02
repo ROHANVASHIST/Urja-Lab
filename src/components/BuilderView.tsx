@@ -1,8 +1,12 @@
 import {
+  Activity,
+  AlignLeft,
+  AlignStartHorizontal,
   AlertTriangle,
   ArrowLeftRight,
   ArrowUpRight,
   Bookmark,
+  Columns2,
   Copy,
   DollarSign,
   Download,
@@ -11,6 +15,8 @@ import {
   Grid,
   Grid3x3,
   LayoutGrid,
+  PanelLeft,
+  PanelRight,
   Pause,
   Play,
   Plus,
@@ -18,6 +24,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
@@ -66,10 +73,8 @@ import {
   evaluateNetworkEconomics,
 } from '../physics/technoEconomics';
 import { PortDef, PortType, SystemId } from '../physics/types';
-import {
-  SlidersHorizontal,
-  Columns2,
-} from 'lucide-react';
+import { Suspense } from 'react';
+import { lazyRetry } from '../utils/lazyRetry';
 import { DispatchWorkerPool } from '../physics/dispatchClient';
 import { BuilderCollabClient, CollabPeer, CollabStatus } from '../physics/collabClient';
 import { BuilderCollabPopover } from './BuilderCollabPopover';
@@ -82,6 +87,10 @@ import { BuilderNodeQuickCard } from './BuilderNodeQuickCard';
 import { BuilderReportModal } from './BuilderReportModal';
 import { BuilderSplitInspectorDrawer } from './BuilderSplitInspectorDrawer';
 import { BuilderWiringDock } from './BuilderWiringDock';
+
+const BuilderGridStudyModal = lazyRetry(() =>
+  import('./BuilderGridStudyModal').then((m) => ({ default: m.BuilderGridStudyModal })),
+);
 
 interface BuilderViewProps {
   onOpenSystemInLab: (systemId: SystemId, params?: Record<string, number>) => void;
@@ -136,10 +145,20 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const [redoStack, setRedoStack] = useState<SnapshotState[]>([]);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(seedTopo.nodes[0]?.id ?? null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>(() =>
+    seedTopo.nodes[0]?.id ? [seedTopo.nodes[0].id] : [],
+  );
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'selection' | 'network' | 'global'>('selection');
   const [quickCardNodeId, setQuickCardNodeId] = useState<string | null>(null);
   const [splitDrawerOpen, setSplitDrawerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(
+    () => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true),
+  );
+  const [inspectorPanelOpen, setInspectorPanelOpen] = useState(
+    () => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true),
+  );
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
   const [pendingWire, setPendingWire] = useState<{ nodeId: string; port: PortDef } | null>(null);
   const [mouseWorld, setMouseWorld] = useState<{ x: number; y: number } | null>(null);
@@ -167,6 +186,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   );
   const [econModalOpen, setEconModalOpen] = useState(false);
   const [econModalTab, setEconModalTab] = useState<EconomicsModalTab>('economics');
+  const [gridStudyOpen, setGridStudyOpen] = useState(false);
 
   // Compare & Report modals
   const [compareOpen, setCompareOpen] = useState(false);
@@ -175,7 +195,13 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const zeroDeficitPanelRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ nodeId: string; dx: number; dy: number; pushedHistory: boolean } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    offsets: Array<{ id: string; x: number; y: number }>;
+    pushedHistory: boolean;
+  } | null>(null);
+  const marqueeRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Viewport rect for LOD & particle culling
@@ -434,9 +460,63 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
       setNodes((prev) => prev.filter((n) => n.id !== nodeId));
       setEdges((prev) => prev.filter((e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId));
       if (selectedNodeId === nodeId) setSelectedNodeId(null);
+      setSelectedNodeIds((prev) => prev.filter((id) => id !== nodeId));
       if (pendingWire?.nodeId === nodeId) setPendingWire(null);
     },
     [edges, nodes, pendingWire?.nodeId, pushHistory, selectedNodeId],
+  );
+
+  const handleDeleteSelectedGroup = useCallback(() => {
+    if (selectedNodeIds.length === 0) return;
+    const dropSet = new Set(selectedNodeIds);
+    pushHistory(nodes, edges);
+    setNodes((prev) => prev.filter((n) => !dropSet.has(n.id)));
+    setEdges((prev) => prev.filter((e) => !dropSet.has(e.fromNodeId) && !dropSet.has(e.toNodeId)));
+    setSelectedNodeId(null);
+    setSelectedNodeIds([]);
+    if (pendingWire && dropSet.has(pendingWire.nodeId)) setPendingWire(null);
+    showNotice('info', `Removed ${dropSet.size} selected block(s)`);
+  }, [edges, nodes, pendingWire, pushHistory, selectedNodeIds, showNotice]);
+
+  const handleDuplicateSelectedGroup = useCallback(() => {
+    if (selectedNodeIds.length === 0) return;
+    const selSet = new Set(selectedNodeIds);
+    const sources = nodes.filter((n) => selSet.has(n.id));
+    if (sources.length === 0) return;
+    pushHistory(nodes, edges);
+    const now = Date.now();
+    const clones = sources.map((src, i) => ({
+      ...src,
+      id: `n-${now}-${i}-${Math.floor(Math.random() * 999)}`,
+      label: `${src.label} Copy`,
+      x: snap(src.x + 40, snapEnabled),
+      y: snap(src.y + 40, snapEnabled),
+      params: { ...src.params },
+    }));
+    setNodes((prev) => [...prev, ...clones]);
+    setSelectedNodeIds(clones.map((c) => c.id));
+    setSelectedNodeId(clones[0]?.id ?? null);
+    showNotice('info', `Duplicated ${clones.length} block(s)`);
+  }, [edges, nodes, pushHistory, selectedNodeIds, showNotice, snapEnabled]);
+
+  const handleAlignSelectedGroup = useCallback(
+    (axis: 'top' | 'left') => {
+      if (selectedNodeIds.length < 2) return;
+      const selSet = new Set(selectedNodeIds);
+      const group = nodes.filter((n) => selSet.has(n.id));
+      if (group.length < 2) return;
+      pushHistory(nodes, edges);
+      const target =
+        axis === 'top' ? Math.min(...group.map((n) => n.y)) : Math.min(...group.map((n) => n.x));
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (!selSet.has(n.id)) return n;
+          return axis === 'top' ? { ...n, y: snap(target, snapEnabled) } : { ...n, x: snap(target, snapEnabled) };
+        }),
+      );
+      showNotice('info', `Aligned ${group.length} blocks to ${axis} edge`);
+    },
+    [edges, nodes, pushHistory, selectedNodeIds, showNotice, snapEnabled],
   );
 
   const handleDeleteEdge = useCallback(
@@ -456,6 +536,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
       if (e.key === 'Escape') {
         setPendingWire(null);
         setMouseWorld(null);
+        setSelectedNodeIds([]);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
@@ -464,6 +545,9 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
         if (selectedEdgeId) {
           e.preventDefault();
           handleDeleteEdge(selectedEdgeId);
+        } else if (selectedNodeIds.length > 1) {
+          e.preventDefault();
+          handleDeleteSelectedGroup();
         } else if (selectedNodeId) {
           e.preventDefault();
           handleDeleteNode(selectedNodeId);
@@ -472,7 +556,16 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteEdge, handleDeleteNode, handleRedo, handleUndo, selectedEdgeId, selectedNodeId]);
+  }, [
+    handleDeleteEdge,
+    handleDeleteNode,
+    handleDeleteSelectedGroup,
+    handleRedo,
+    handleUndo,
+    selectedEdgeId,
+    selectedNodeId,
+    selectedNodeIds.length,
+  ]);
 
   const handleLoadTopology = (bp: SavedBuilderTopology) => {
     pushHistory(nodes, edges);
@@ -629,29 +722,108 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
     if (pendingWire) {
       setMouseWorld(toWorldCoords(e.clientX, e.clientY));
     }
+    if (marqueeRef.current) {
+      const pt = toWorldCoords(e.clientX, e.clientY);
+      const next = { ...marqueeRef.current, x2: pt.x, y2: pt.y };
+      marqueeRef.current = next;
+      setMarquee(next);
+      return;
+    }
     if (!dragRef.current) return;
     const pt = toWorldCoords(e.clientX, e.clientY);
-    const nx = Math.max(16, snap(pt.x - dragRef.current.dx, snapEnabled));
-    const ny = Math.max(16, snap(pt.y - dragRef.current.dy, snapEnabled));
+    const dx = pt.x - dragRef.current.startX;
+    const dy = pt.y - dragRef.current.startY;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
     if (!dragRef.current.pushedHistory) {
       pushHistory(nodes, edges);
       dragRef.current.pushedHistory = true;
     }
-    const id = dragRef.current.nodeId;
-    setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, x: nx, y: ny } : n)));
+    const offsetMap = new Map(dragRef.current.offsets.map((o) => [o.id, o]));
+    setNodes((prev) =>
+      prev.map((n) => {
+        const orig = offsetMap.get(n.id);
+        if (!orig) return n;
+        return {
+          ...n,
+          x: Math.max(16, snap(orig.x + dx, snapEnabled)),
+          y: Math.max(16, snap(orig.y + dy, snapEnabled)),
+        };
+      }),
+    );
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-builder-node="true"]') || target.closest('button')) return;
+    if (pendingWire) return;
+    const pt = toWorldCoords(e.clientX, e.clientY);
+    const box = { x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y };
+    marqueeRef.current = box;
+    setMarquee(box);
+  };
+
+  const handleCanvasPointerUp = () => {
+    dragRef.current = null;
+    if (marqueeRef.current) {
+      const b = marqueeRef.current;
+      marqueeRef.current = null;
+      setMarquee(null);
+      const minX = Math.min(b.x1, b.x2);
+      const maxX = Math.max(b.x1, b.x2);
+      const minY = Math.min(b.y1, b.y2);
+      const maxY = Math.max(b.y1, b.y2);
+      if (maxX - minX > 8 || maxY - minY > 8) {
+        const hits = nodes
+          .filter((n) => {
+            const portCount = getNodePorts(n.systemId).length;
+            const nh = PORT_ROW_START + portCount * PORT_ROW_HEIGHT + 18;
+            return n.x < maxX && n.x + NODE_WIDTH > minX && n.y < maxY && n.y + nh > minY;
+          })
+          .map((n) => n.id);
+        setSelectedNodeIds(hits);
+        setSelectedNodeId(hits[0] ?? null);
+        if (hits.length > 0) {
+          setSelectedEdgeId(null);
+          showNotice('info', `Selected ${hits.length} block(s) — drag any to move together`);
+        }
+      }
+    }
   };
 
   const handleNodePointerDown = (e: React.PointerEvent, node: BuilderNodeRecord) => {
     const target = e.target as HTMLElement;
     if (target.closest('button')) return;
-    setSelectedNodeId(node.id);
+    e.stopPropagation();
+
+    let nextSel: string[];
+    if (e.shiftKey) {
+      nextSel = selectedNodeIds.includes(node.id)
+        ? selectedNodeIds.filter((id) => id !== node.id)
+        : [...selectedNodeIds, node.id];
+      setSelectedNodeIds(nextSel);
+      setSelectedNodeId(nextSel[nextSel.length - 1] ?? null);
+    } else if (selectedNodeIds.includes(node.id)) {
+      nextSel = selectedNodeIds;
+      setSelectedNodeId(node.id);
+    } else {
+      nextSel = [node.id];
+      setSelectedNodeIds(nextSel);
+      setSelectedNodeId(node.id);
+    }
     setSelectedEdgeId(null);
     setInspectorTab('selection');
+
     const pt = toWorldCoords(e.clientX, e.clientY);
+    const selSet = new Set(nextSel);
+    const offsets = nodes
+      .filter((n) => selSet.has(n.id))
+      .map((n) => ({ id: n.id, x: n.x, y: n.y }));
+
     dragRef.current = {
-      nodeId: node.id,
-      dx: pt.x - node.x,
-      dy: pt.y - node.y,
+      startX: pt.x,
+      startY: pt.y,
+      offsets,
       pushedHistory: false,
     };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -941,6 +1113,41 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
 
           <button
             type="button"
+            onClick={() => setPaletteOpen((o) => !o)}
+            className={`inline-flex lg:hidden items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              paletteOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-800'
+                : 'border-slate-200 bg-white text-slate-700'
+            }`}
+            title="Toggle left block palette"
+          >
+            <PanelLeft className="h-3 w-3" />
+            Blocks
+          </button>
+          <button
+            type="button"
+            onClick={() => setInspectorPanelOpen((o) => !o)}
+            className={`inline-flex lg:hidden items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              inspectorPanelOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-800'
+                : 'border-slate-200 bg-white text-slate-700'
+            }`}
+            title="Toggle right inspector panel"
+          >
+            <PanelRight className="h-3 w-3" />
+            Inspector
+          </button>
+          <button
+            type="button"
+            onClick={() => setGridStudyOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-teal-300 bg-teal-50/80 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer whitespace-nowrap"
+            title="Open 8,760h annual dispatch, AC power flow with N-1, and degradation & tax credits"
+          >
+            <Activity className="h-3 w-3" />
+            Grid Study
+          </button>
+          <button
+            type="button"
             onClick={() => openEconModal('economics')}
             className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50/70 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer whitespace-nowrap"
             title="Open CapEx, OpEx, LCOE, and carbon price analysis"
@@ -1123,7 +1330,11 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
       {/* Main 3-Pane Builder Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Palette: Blueprints, Saved Builds & Filterable 30-System Blocks */}
-        <aside className="lab-scroll flex w-60 shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white p-3">
+        <aside
+          className={`lab-scroll w-60 shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white p-3 ${
+            paletteOpen ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
             Starter Blueprints ({STARTER_BLUEPRINTS.length})
           </div>
@@ -1224,10 +1435,9 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
         {/* Center Interactive Typed-Port Node Canvas */}
         <div
           ref={canvasRef}
+          onPointerDown={handleCanvasPointerDown}
           onPointerMove={handleCanvasPointerMove}
-          onPointerUp={() => {
-            dragRef.current = null;
-          }}
+          onPointerUp={handleCanvasPointerUp}
           onScroll={(e) => {
             const el = e.currentTarget;
             setViewportRect({
@@ -1420,18 +1630,32 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
               );
             })()}
 
+            {/* Marquee Multi-Select Box */}
+            {marquee && (
+              <div
+                className="pointer-events-none absolute z-30 rounded-sm border border-blue-600 bg-blue-500/12"
+                style={{
+                  left: Math.min(marquee.x1, marquee.x2),
+                  top: Math.min(marquee.y1, marquee.y2),
+                  width: Math.abs(marquee.x2 - marquee.x1),
+                  height: Math.abs(marquee.y2 - marquee.y1),
+                }}
+              />
+            )}
+
             {/* Draggable System Blocks (LOD compact mode when zoomed out) */}
             {nodes.map((node) => {
               const mod = SYSTEM_MODULES[node.systemId];
               const ports = getNodePorts(node.systemId);
               const nr = network.nodeResults[node.id];
-              const selected = selectedNodeId === node.id;
+              const selected = selectedNodeId === node.id || selectedNodeIds.includes(node.id);
               const isTripped = nr?.faultMode === 'tripped';
               const isDerated = nr?.faultMode === 'derated';
 
               return (
                 <div
                   key={node.id}
+                  data-builder-node="true"
                   style={{ left: node.x, top: node.y, width: NODE_WIDTH }}
                   onPointerDown={(e) => handleNodePointerDown(e, node)}
                   className={`absolute rounded-lg border bg-white shadow-sm select-none cursor-grab active:cursor-grabbing overflow-hidden ${
@@ -1586,8 +1810,63 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           </div>
         </div>
 
+        {/* Floating Multi-Select Group Action Bar */}
+        {selectedNodeIds.length > 1 && (
+          <div className="absolute top-28 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-blue-200 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-lg backdrop-blur-sm">
+            <span className="font-mono font-semibold text-blue-800 pr-1 whitespace-nowrap">
+              {selectedNodeIds.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => handleAlignSelectedGroup('top')}
+              className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+              title="Align selected blocks to top edge"
+            >
+              <AlignStartHorizontal className="h-3 w-3" />
+              Align Top
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAlignSelectedGroup('left')}
+              className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+              title="Align selected blocks to left edge"
+            >
+              <AlignLeft className="h-3 w-3" />
+              Align Left
+            </button>
+            <button
+              type="button"
+              onClick={handleDuplicateSelectedGroup}
+              className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+            >
+              <Copy className="h-3 w-3" />
+              Duplicate
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelectedGroup}
+              className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-0.5 font-medium text-red-700 hover:bg-red-100 cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="h-3 w-3" />
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedNodeIds([])}
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              title="Clear multi-selection"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Right Tabbed Inspector: Selected Block / Edge vs Network Balance */}
-        <aside className="flex w-[308px] shrink-0 flex-col border-l border-slate-200 bg-white overflow-hidden">
+        <aside
+          className={`w-[308px] shrink-0 flex-col border-l border-slate-200 bg-white overflow-hidden ${
+            inspectorPanelOpen ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           <div className="flex border-b border-slate-200 px-3 pt-2" role="tablist">
             <button
               type="button"
@@ -2511,6 +2790,19 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           suggestions={autoSizeSuggestions}
           onClose={() => setReportOpen(false)}
         />
+      )}
+
+      {/* 8,760h Annual, AC Power Flow / N-1, & Degradation / Tax Credits Modal */}
+      {gridStudyOpen && (
+        <Suspense fallback={null}>
+          <BuilderGridStudyModal
+            nodes={nodes}
+            edges={edges}
+            economics={networkEcon}
+            assumptions={econAssumptions}
+            onClose={() => setGridStudyOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

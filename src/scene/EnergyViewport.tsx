@@ -23,6 +23,21 @@ const _tmpColor = new THREE.Color();
 const _tmpFaultColor = new THREE.Color('#dc2626');
 const _tmpPeakColor = new THREE.Color('#f59e0b');
 const _meshBox = new THREE.Box3();
+const _projVec = new THREE.Vector3();
+
+export type CameraPresetId = 'iso' | 'front' | 'top' | 'close';
+
+interface ExplodePartEntry {
+  obj: THREE.Object3D;
+  restPos: THREE.Vector3;
+  dir: THREE.Vector3;
+}
+
+interface PinAnchor {
+  partId: string;
+  label: string;
+  worldPos: THREE.Vector3;
+}
 
 interface CachedMeshEntry {
   mesh: THREE.Mesh;
@@ -45,6 +60,10 @@ interface EnergyViewportProps {
   selectedPartId: string | null;
   cutaway: boolean;
   showFlows: boolean;
+  showFlowArrows?: boolean;
+  explodeFactor?: number;
+  showPins?: boolean;
+  cameraPreset?: { id: CameraPresetId; token: number } | null;
   playing: boolean;
   overlayMode?: OverlayMode;
   /** @deprecated Prefer overlayMode */
@@ -82,6 +101,10 @@ export function EnergyViewport({
   selectedPartId,
   cutaway,
   showFlows,
+  showFlowArrows = false,
+  explodeFactor = 0,
+  showPins = false,
+  cameraPreset = null,
   playing,
   overlayMode,
   thermalOverlay = false,
@@ -103,6 +126,7 @@ export function EnergyViewport({
   const tipRoleRef = useRef<HTMLDivElement | null>(null);
   const tipFlowRef = useRef<HTMLDivElement | null>(null);
   const tipStressRef = useRef<HTMLDivElement | null>(null);
+  const pinRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [contextLost, setContextLost] = useState(false);
 
   // Store latest mutable props in refs so React updates never rebuild the WebGL scene
@@ -111,6 +135,9 @@ export function EnergyViewport({
   const signalsRef = useRef(signals);
   const cutawayRef = useRef(cutaway);
   const showFlowsRef = useRef(showFlows);
+  const showFlowArrowsRef = useRef(showFlowArrows);
+  const explodeFactorRef = useRef(explodeFactor);
+  const showPinsRef = useRef(showPins);
   const playingRef = useRef(playing);
   const overlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
   const activeFaultsRef = useRef<ActiveFault[]>(activeFaults);
@@ -122,6 +149,16 @@ export function EnergyViewport({
 
   const originalColorsRef = useRef<Map<THREE.MeshStandardMaterial, OriginalMatState>>(new Map());
   const cachedMeshesRef = useRef<CachedMeshEntry[]>([]);
+  const explodeEntriesRef = useRef<ExplodePartEntry[]>([]);
+  const explodeRadiusRef = useRef(4);
+  const explodeCurrentRef = useRef(0);
+  const arrowGroupRef = useRef<THREE.Group | null>(null);
+  const arrowBoundsRef = useRef<{ min: THREE.Vector3; max: THREE.Vector3; tall: boolean }>({
+    min: new THREE.Vector3(-4, 1, 0),
+    max: new THREE.Vector3(4, 3, 0),
+    tall: false,
+  });
+  const pinAnchorsRef = useRef<PinAnchor[]>([]);
   const overlayBlendRef = useRef(0);
   const lastOverlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
 
@@ -130,6 +167,9 @@ export function EnergyViewport({
   signalsRef.current = signals;
   cutawayRef.current = cutaway;
   showFlowsRef.current = showFlows;
+  showFlowArrowsRef.current = showFlowArrows;
+  explodeFactorRef.current = explodeFactor;
+  showPinsRef.current = showPins;
   playingRef.current = playing;
   overlayModeRef.current = effectiveOverlayMode;
   activeFaultsRef.current = activeFaults;
@@ -143,6 +183,8 @@ export function EnergyViewport({
   const rootSceneRef = useRef<THREE.Scene | null>(null);
   const texturesRef = useRef<ProceduralTextureSet | null>(null);
   const cameraGoalRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
+
+  const pinParts = useMemo(() => parts.slice(0, 6), [parts]);
 
   const overlaySummary = useMemo(
     () =>
@@ -158,14 +200,54 @@ export function EnergyViewport({
     [activeFaults, effectiveOverlayMode, operatingTone, parts, signals, systemId, warnings],
   );
 
-  // Build cached mesh metadata list for fast zero-GC overlay shading
+  // Build cached mesh metadata list + explode directions + pin anchors + flow bounds
   const cacheSceneMeshes = (group: THREE.Group) => {
     const origMap = originalColorsRef.current;
     origMap.clear();
     const list: CachedMeshEntry[] = [];
     group.updateMatrixWorld(true);
     const fullBox = new THREE.Box3().setFromObject(group);
-    const spanY = Math.max(0.5, fullBox.max.y - fullBox.min.y);
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    fullBox.getCenter(center);
+    fullBox.getSize(size);
+    const spanY = Math.max(0.5, size.y);
+    const maxDim = Math.max(2.5, size.x, size.y, size.z);
+    explodeRadiusRef.current = maxDim;
+    explodeCurrentRef.current = 0;
+
+    arrowBoundsRef.current = {
+      min: fullBox.min.clone(),
+      max: fullBox.max.clone(),
+      tall: size.y > size.x * 1.15,
+    };
+
+    // Collect top-level subsystem children for clean exploded assembly expansion
+    let candidates = group.children.filter((c) => c.visible);
+    if (candidates.length === 1 && candidates[0].children.length >= 2) {
+      candidates = candidates[0].children.filter((c) => c.visible);
+    }
+    const explodeList: ExplodePartEntry[] = candidates.map((child, idx) => {
+      const box = new THREE.Box3().setFromObject(child);
+      const cc = new THREE.Vector3();
+      if (!box.isEmpty()) {
+        box.getCenter(cc);
+      } else {
+        cc.copy(child.position);
+      }
+      const dir = cc.sub(center);
+      if (dir.lengthSq() < 0.04) {
+        const ang = (idx / Math.max(1, candidates.length)) * Math.PI * 2;
+        dir.set(Math.cos(ang), 0.32, Math.sin(ang));
+      }
+      dir.normalize();
+      return { obj: child, restPos: child.position.clone(), dir };
+    });
+    explodeEntriesRef.current = explodeList;
+
+    // Build pin anchors using part focusTarget or distributed bounding-box sample points
+    const pList = partsRef.current.slice(0, 6);
+    const partCenters = new Map<string, THREE.Vector3>();
     let seedIdx = 0;
 
     group.traverse((child) => {
@@ -185,8 +267,34 @@ export function EnergyViewport({
       const midY = (_meshBox.min.y + _meshBox.max.y) * 0.5;
       const spatialNorm = Math.max(0, Math.min(1, (midY - fullBox.min.y) / spanY));
       list.push({ mesh: m, mat, spatialNorm, seed: seedIdx++ });
+
+      const pid = m.userData.partId as string | undefined;
+      if (pid && !partCenters.has(pid) && !_meshBox.isEmpty()) {
+        const pc = new THREE.Vector3();
+        _meshBox.getCenter(pc);
+        partCenters.set(pid, pc);
+      }
     });
     cachedMeshesRef.current = list;
+
+    pinAnchorsRef.current = pList.map((p, i) => {
+      if (partCenters.has(p.id)) {
+        return { partId: p.id, label: p.name, worldPos: partCenters.get(p.id)! };
+      }
+      if (p.focusTarget) {
+        return { partId: p.id, label: p.name, worldPos: new THREE.Vector3(...p.focusTarget) };
+      }
+      const frac = pList.length > 1 ? i / (pList.length - 1) : 0.5;
+      return {
+        partId: p.id,
+        label: p.name,
+        worldPos: new THREE.Vector3(
+          THREE.MathUtils.lerp(fullBox.min.x + size.x * 0.15, fullBox.max.x - size.x * 0.15, frac),
+          fullBox.min.y + size.y * (0.35 + (i % 2) * 0.3),
+          center.z,
+        ),
+      };
+    });
   };
 
   // Reset camera when requested
@@ -198,6 +306,30 @@ export function EnergyViewport({
       target: new THREE.Vector3(...handle.defaultTarget),
     };
   }, [resetToken]);
+
+  // Apply real-time camera preset views (iso, front, top, close)
+  useEffect(() => {
+    if (!cameraPreset) return;
+    const handle = sceneHandleRef.current;
+    if (!handle) return;
+    const tgt = new THREE.Vector3(...handle.defaultTarget);
+    const baseDist = Math.max(
+      4.5,
+      new THREE.Vector3(...handle.defaultCameraPos).distanceTo(tgt),
+    );
+    const pos = new THREE.Vector3();
+    if (cameraPreset.id === 'iso') {
+      pos.set(...handle.defaultCameraPos);
+    } else if (cameraPreset.id === 'front') {
+      pos.set(tgt.x, tgt.y + baseDist * 0.12, tgt.z + baseDist * 1.05);
+    } else if (cameraPreset.id === 'top') {
+      pos.set(tgt.x, tgt.y + baseDist * 1.32, tgt.z + 0.6);
+    } else {
+      const dir = new THREE.Vector3(...handle.defaultCameraPos).sub(tgt).normalize();
+      pos.copy(tgt).addScaledVector(dir, baseDist * 0.58);
+    }
+    cameraGoalRef.current = { pos, target: tgt };
+  }, [cameraPreset]);
 
   // Smoothly focus camera target when user selects a part from the Explain list
   useEffect(() => {
@@ -337,6 +469,28 @@ export function EnergyViewport({
       const rimLight = new THREE.DirectionalLight('#cfe2ff', 0.85);
       rimLight.position.set(-14, 10, -14);
       scene.add(rimLight);
+
+      // Lightweight reusable 3D directional flow chevron stream
+      const arrowGroup = new THREE.Group();
+      const arrowGeo = new THREE.ConeGeometry(0.16, 0.44, 8);
+      arrowGeo.rotateZ(-Math.PI / 2);
+      const arrowMat = new THREE.MeshStandardMaterial({
+        color: '#2563eb',
+        emissive: '#38bdf8',
+        emissiveIntensity: 0.75,
+        roughness: 0.3,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.88,
+      });
+      for (let i = 0; i < 7; i++) {
+        const cone = new THREE.Mesh(arrowGeo, arrowMat);
+        cone.userData.noHighlight = true;
+        arrowGroup.add(cone);
+      }
+      arrowGroup.visible = false;
+      scene.add(arrowGroup);
+      arrowGroupRef.current = arrowGroup;
 
       camera = new THREE.PerspectiveCamera(38, width / height, 0.2, 160);
       camera.position.set(10.5, 9.2, 13.5);
@@ -616,6 +770,55 @@ export function EnergyViewport({
           showFlowsRef.current,
         );
 
+        // Smooth Exploded View subsystem offset (zero allocation)
+        const targetExplode = Math.max(0, Math.min(1, explodeFactorRef.current));
+        const prevExplode = explodeCurrentRef.current;
+        const nextExplode = THREE.MathUtils.damp(prevExplode, targetExplode, 6.5, dt);
+        explodeCurrentRef.current = nextExplode;
+        if (Math.abs(nextExplode - prevExplode) > 0.0005 || nextExplode > 0.001) {
+          const dist = nextExplode * explodeRadiusRef.current * 0.42;
+          const entries = explodeEntriesRef.current;
+          for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            e.obj.position.copy(e.restPos).addScaledVector(e.dir, dist);
+          }
+        }
+
+        // Animated 3D directional flow arrows
+        const ag = arrowGroupRef.current;
+        if (ag) {
+          const visible = showFlowsRef.current && showFlowArrowsRef.current;
+          ag.visible = visible;
+          if (visible) {
+            const b = arrowBoundsRef.current;
+            const count = ag.children.length;
+            const spanX = Math.max(3, b.max.x - b.min.x + 1.8);
+            const spanY = Math.max(3, b.max.y - b.min.y);
+            const midZ = (b.min.z + b.max.z) * 0.5 + 1.1;
+            const midY = b.min.y + spanY * 0.52;
+            const speed = 0.28;
+            for (let i = 0; i < count; i++) {
+              const cone = ag.children[i];
+              const phase = ((elapsedSim * speed + i / count) % 1 + 1) % 1;
+              if (b.tall) {
+                cone.rotation.set(0, 0, 0);
+                cone.position.set(
+                  THREE.MathUtils.lerp(b.min.x - 1.2, b.max.x + 1.2, phase),
+                  b.min.y + spanY * 0.72,
+                  midZ + 0.6,
+                );
+              } else {
+                cone.rotation.set(0, 0, 0);
+                cone.position.set(
+                  b.min.x - 0.9 + phase * spanX,
+                  midY + Math.sin(phase * Math.PI * 2) * 0.16,
+                  midZ,
+                );
+              }
+            }
+          }
+        }
+
         // Apply live Thermal / Mechanical Stress & automatic Peak/Fault color overlays
         const origMap = originalColorsRef.current;
         const cachedMeshes = cachedMeshesRef.current;
@@ -730,6 +933,30 @@ export function EnergyViewport({
       }
 
       renderer.render(scene, camera);
+
+      // Project world-space annotation pins directly via DOM refs (zero React re-renders)
+      if (showPinsRef.current) {
+        const anchors = pinAnchorsRef.current;
+        const cw = renderer.domElement.clientWidth;
+        const ch = renderer.domElement.clientHeight;
+        for (let i = 0; i < pinRefs.current.length; i++) {
+          const el = pinRefs.current[i];
+          const anchor = anchors[i];
+          if (!el || !anchor) continue;
+          _projVec.copy(anchor.worldPos).project(camera);
+          const inFront = _projVec.z >= -1 && _projVec.z <= 1;
+          const sx = (_projVec.x * 0.5 + 0.5) * cw;
+          const sy = (-_projVec.y * 0.5 + 0.5) * ch;
+          if (!inFront || sx < 16 || sx > cw - 16 || sy < 16 || sy > ch - 16) {
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+          } else {
+            el.style.opacity = '1';
+            el.style.pointerEvents = 'auto';
+            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+          }
+        }
+      }
 
       if (isSoftwareGl) {
         afterDraw(tick);
@@ -852,6 +1079,34 @@ export function EnergyViewport({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* World-space Annotation Pins (DOM-ref projected, zero React re-renders) */}
+      {showPins && (
+        <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+          {pinParts.map((part, idx) => {
+            const active = selectedPartId === part.id;
+            return (
+              <button
+                key={part.id}
+                ref={(el) => {
+                  pinRefs.current[idx] = el;
+                }}
+                type="button"
+                onClick={() => onSelectPart(part.id)}
+                style={{ opacity: 0, left: 0, top: 0 }}
+                className={`absolute flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold shadow-sm whitespace-nowrap cursor-pointer transition-colors ${
+                  active
+                    ? 'border-blue-700 bg-blue-700 text-white'
+                    : 'border-slate-300 bg-white/95 text-slate-800 hover:border-blue-500 hover:text-blue-700'
+                }`}
+              >
+                <span className="font-mono text-[9px] opacity-75">{idx + 1}</span>
+                <span>{part.name}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 

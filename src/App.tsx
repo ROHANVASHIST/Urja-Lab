@@ -9,16 +9,21 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Columns2,
   Compass,
   Eye,
   Flame,
   Gauge,
+  Layers,
+  MapPin,
+  MoveRight,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
   RotateCcw,
   Scissors,
+  Search,
   Wind,
   Zap,
 } from 'lucide-react';
@@ -46,11 +51,15 @@ import {
   SystemId,
   TimeSeriesSample,
 } from './physics/types';
+import type { CameraPresetId } from './scene/EnergyViewport';
 import type { OverlayMode } from './scene/thermalMap';
 import { lazyRetry } from './utils/lazyRetry';
 
 const BuilderView = lazyRetry(() =>
   import('./components/BuilderView').then((m) => ({ default: m.BuilderView })),
+);
+const CommandPaletteModal = lazyRetry(() =>
+  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })),
 );
 const CompareView = lazyRetry(() =>
   import('./components/CompareView').then((m) => ({ default: m.CompareView })),
@@ -118,13 +127,23 @@ export default function App() {
   const [systemId, setSystemId] = useState<SystemId>(initialSystemId);
   const [params, setParams] = useState<Record<string, number>>(initialParams);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('controls');
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true),
+  );
   const [dockOpen, setDockOpen] = useState(true);
 
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState<1 | 5 | 20>(1);
   const [cutaway, setCutaway] = useState(false);
   const [showFlows, setShowFlows] = useState(true);
+  const [showFlowArrows, setShowFlowArrows] = useState(false);
+  const [explodeFactor, setExplodeFactor] = useState(0);
+  const [explodeOpen, setExplodeOpen] = useState(false);
+  const [showPins, setShowPins] = useState(false);
+  const [cameraPreset, setCameraPreset] = useState<{ id: CameraPresetId; token: number } | null>(null);
+  const [dualCompare, setDualCompare] = useState(false);
+  const [compareSystemId, setCompareSystemId] = useState<SystemId>('solar-pv');
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('off');
   const [showHudGauges, setShowHudGauges] = useState(false);
   const [resetCamToken, setResetCamToken] = useState(0);
@@ -168,6 +187,27 @@ export default function App() {
     window.addEventListener('mousedown', onDocClick);
     return () => window.removeEventListener('mousedown', onDocClick);
   }, [switcherOpen]);
+
+  // Global Ctrl+K / Cmd+K Command Palette hotkey
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Lightweight synchronous snapshot for optional side-by-side Dual 3D Lab compare (zero extra worker)
+  const compareModule = SYSTEM_MODULES[compareSystemId];
+  const compareSnapshot = useMemo(() => {
+    if (!dualCompare) return null;
+    const defParams = getDefaultParams(compareSystemId);
+    const st = compareModule.createInitialState(defParams);
+    return compareModule.step(st, defParams, 0.05, []).output;
+  }, [compareModule, compareSystemId, dualCompare]);
 
   // Initial synchronous snapshot before first worker message arrives (zero blank frame)
   const initialSnapshot = useMemo<PhysicsSnapshot>(() => {
@@ -615,12 +655,24 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 primary action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Quick command palette trigger + Export CSV */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Command Palette (Ctrl+K / Cmd+K)"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Search</span>
+            <kbd className="hidden sm:inline rounded border border-slate-200 bg-white px-1 font-mono text-[9.5px] text-slate-500">
+              ⌘K
+            </kbd>
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
-            className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/25"
+            className="rounded-md bg-slate-900 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/25"
           >
             Export CSV
           </button>
@@ -672,8 +724,8 @@ export default function App() {
 
         {view === 'lab' && (
           <div className="flex h-full w-full flex-col lg:flex-row">
-            {/* 3D Viewport Stage (Unobstructed Center) */}
-            <div className="relative min-h-[340px] flex-1 overflow-hidden bg-[#eaeff4]">
+            {/* 3D Viewport Stage (Single or Side-by-Side Dual 3D Compare) */}
+            <div className="relative min-h-[300px] flex-1 overflow-hidden bg-[#eaeff4]">
               <Suspense
                 fallback={
                   <div className="flex h-full w-full items-center justify-center bg-[#eaeff4] text-xs font-medium text-slate-500">
@@ -681,28 +733,78 @@ export default function App() {
                   </div>
                 }
               >
-                <EnergyViewport
-                  systemId={systemId}
-                  parts={activeModule.parts}
-                  signals={currentOutput.signals}
-                  selectedPartId={selectedPartId}
-                  cutaway={cutaway}
-                  showFlows={showFlows}
-                  playing={playing && !isReplaying}
-                  overlayMode={overlayMode}
-                  activeFaults={activeFaults}
-                  warnings={currentOutput.warnings}
-                  operatingTone={currentOutput.operatingTone}
-                  showHudGauges={showHudGauges}
-                  headlineMetrics={currentOutput.headline}
-                  resetToken={resetCamToken}
-                  focusTarget={focusTarget}
-                  onSelectPart={handleSelectPart}
-                  onOpenCutout={(pid) => {
-                    setSelectedPartId(pid);
-                    setCutoutPartId(pid);
-                  }}
-                />
+                <div className={`grid h-full w-full ${dualCompare ? 'grid-cols-1 xl:grid-cols-2 gap-0.5 bg-slate-300' : 'grid-cols-1'}`}>
+                  <div className="relative h-full w-full bg-[#eaeff4]">
+                    <EnergyViewport
+                      systemId={systemId}
+                      parts={activeModule.parts}
+                      signals={currentOutput.signals}
+                      selectedPartId={selectedPartId}
+                      cutaway={cutaway}
+                      showFlows={showFlows}
+                      showFlowArrows={showFlowArrows}
+                      explodeFactor={explodeFactor}
+                      showPins={showPins}
+                      cameraPreset={cameraPreset}
+                      playing={playing && !isReplaying}
+                      overlayMode={overlayMode}
+                      activeFaults={activeFaults}
+                      warnings={currentOutput.warnings}
+                      operatingTone={currentOutput.operatingTone}
+                      showHudGauges={showHudGauges}
+                      headlineMetrics={currentOutput.headline}
+                      resetToken={resetCamToken}
+                      focusTarget={focusTarget}
+                      onSelectPart={handleSelectPart}
+                      onOpenCutout={(pid) => {
+                        setSelectedPartId(pid);
+                        setCutoutPartId(pid);
+                      }}
+                    />
+                  </div>
+                  {dualCompare && compareSnapshot && (
+                    <div className="relative h-full w-full bg-[#eaeff4]">
+                      <EnergyViewport
+                        systemId={compareSystemId}
+                        parts={compareModule.parts}
+                        signals={compareSnapshot.signals}
+                        selectedPartId={null}
+                        cutaway={cutaway}
+                        showFlows={showFlows}
+                        showFlowArrows={showFlowArrows}
+                        explodeFactor={explodeFactor}
+                        showPins={showPins}
+                        cameraPreset={cameraPreset}
+                        playing={playing && !isReplaying}
+                        overlayMode={overlayMode}
+                        resetToken={resetCamToken}
+                        focusTarget={null}
+                        onSelectPart={(pid) => {
+                          if (pid) {
+                            handleSelectSystem(compareSystemId);
+                            setDualCompare(false);
+                          }
+                        }}
+                      />
+                      <div className="absolute top-16 right-4 z-10 flex items-center gap-1.5 rounded-md border border-slate-200 bg-white/95 px-2.5 py-1.5 shadow-sm">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+                          System B
+                        </span>
+                        <select
+                          value={compareSystemId}
+                          onChange={(e) => setCompareSystemId(e.target.value as SystemId)}
+                          className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs font-semibold text-slate-800 focus:border-blue-600 focus:outline-none"
+                        >
+                          {SYSTEM_LIST.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </Suspense>
 
               {/* Top-left unboxed system readout + quick switcher */}
@@ -801,11 +903,11 @@ export default function App() {
                 </div>
 
                 {/* Top-right viewport view toggles */}
-                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+                <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => setCutaway((c) => !c)}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                       cutaway
                         ? 'border-blue-700 bg-blue-700 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
@@ -815,10 +917,58 @@ export default function App() {
                     <Scissors className="h-3.5 w-3.5" />
                     Cutaway
                   </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setExplodeOpen((o) => !o)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                        explodeFactor > 0.01
+                          ? 'border-blue-700 bg-blue-700 text-white'
+                          : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                      }`}
+                      title="Expand subsystem assembly (Exploded View)"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      Explode{explodeFactor > 0.01 ? ` ${Math.round(explodeFactor * 100)}%` : ''}
+                    </button>
+                    {explodeOpen && (
+                      <div className="absolute top-full right-0 z-30 mt-1.5 w-48 rounded-lg border border-slate-200 bg-white p-3 shadow-lg">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                          <span>Exploded View</span>
+                          <span className="font-mono text-blue-700">{Math.round(explodeFactor * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={explodeFactor}
+                          onChange={(e) => setExplodeFactor(Number(e.target.value))}
+                          className="mt-2 h-1.5 w-full cursor-pointer accent-blue-700"
+                        />
+                        <div className="mt-2 flex items-center justify-between gap-1 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setExplodeFactor(0)}
+                            className="rounded border border-slate-200 px-2 py-0.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Assembled
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExplodeFactor(0.75)}
+                            className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                          >
+                            75%
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => setShowFlows((f) => !f)}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                       showFlows
                         ? 'border-blue-700 bg-blue-700 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
@@ -830,8 +980,50 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => {
+                      if (!showFlows) setShowFlows(true);
+                      setShowFlowArrows((a) => !a);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      showFlowArrows
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Toggle 3D directional flow arrows"
+                  >
+                    <MoveRight className="h-3.5 w-3.5" />
+                    Arrows
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPins((p) => !p)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      showPins
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Toggle world-space annotation pins"
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    Pins
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDualCompare((d) => !d)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      dualCompare
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Compare two 3D energy systems side by side"
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    Compare 3D
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setOverlayMode((m) => (m === 'thermal' ? 'off' : 'thermal'))}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                       overlayMode === 'thermal'
                         ? 'border-orange-600 bg-orange-600 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
@@ -844,7 +1036,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setOverlayMode((m) => (m === 'stress' ? 'off' : 'stress'))}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                       overlayMode === 'stress'
                         ? 'border-rose-700 bg-rose-700 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
@@ -857,7 +1049,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowHudGauges((g) => !g)}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`hidden sm:inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                       showHudGauges
                         ? 'border-teal-700 bg-teal-700 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
@@ -873,7 +1065,7 @@ export default function App() {
                       setTourStep(0);
                       setTourOpen((o) => !o);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`hidden sm:inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                       tourOpen
                         ? 'border-slate-900 bg-slate-900 text-white'
                         : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
@@ -883,13 +1075,26 @@ export default function App() {
                     <Compass className="h-3.5 w-3.5" />
                     Tour
                   </button>
+                  <div className="hidden md:flex items-center rounded-md border border-slate-200 bg-white/92 shadow-sm overflow-hidden">
+                    {(['iso', 'front', 'top', 'close'] as const).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCameraPreset({ id: preset, token: Date.now() })}
+                        className="px-2 py-1.5 text-[11px] font-medium capitalize text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                        title={`Switch camera to ${preset} view`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={() => setResetCamToken((t) => t + 1)}
-                    className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white/92 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-white cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white/92 px-2 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-white cursor-pointer whitespace-nowrap"
                     title="Reset camera angle"
                   >
-                    Reset View
+                    Reset
                   </button>
                   <button
                     type="button"
@@ -1209,6 +1414,36 @@ export default function App() {
         )}
         </Suspense>
       </main>
+
+      {/* Global Ctrl+K / Cmd+K Command Palette */}
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            onClose={() => setPaletteOpen(false)}
+            onNavigate={(nextView) => setView(nextView)}
+            onSelectSystem={(id) => {
+              handleSelectSystem(id);
+              setView('lab');
+            }}
+            onLabAction={(action) => {
+              setView('lab');
+              if (action === 'cutaway') setCutaway((c) => !c);
+              else if (action === 'explode') setExplodeFactor((v) => (v > 0.05 ? 0 : 0.72));
+              else if (action === 'pins') setShowPins((p) => !p);
+              else if (action === 'arrows') {
+                setShowFlows(true);
+                setShowFlowArrows((a) => !a);
+              } else if (action === 'dual3d') setDualCompare((d) => !d);
+              else if (action === 'thermal') setOverlayMode((m) => (m === 'thermal' ? 'off' : 'thermal'));
+              else if (action === 'stress') setOverlayMode((m) => (m === 'stress' ? 'off' : 'stress'));
+              else if (action === 'preset-iso') setCameraPreset({ id: 'iso', token: Date.now() });
+              else if (action === 'preset-front') setCameraPreset({ id: 'front', token: Date.now() });
+              else if (action === 'preset-top') setCameraPreset({ id: 'top', token: Date.now() });
+              else if (action === 'preset-close') setCameraPreset({ id: 'close', token: Date.now() });
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
