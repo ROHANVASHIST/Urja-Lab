@@ -856,8 +856,14 @@ export default function App() {
                   </div>
                 }
               >
-                <div className={`grid h-full w-full ${dualCompare ? 'grid-cols-1 xl:grid-cols-2 gap-0.5 bg-slate-300' : 'grid-cols-1'}`}>
-                  <div className="relative h-full w-full bg-[#eaeff4]">
+                <div
+                  className={`grid h-full w-full min-h-0 min-w-0 overflow-hidden ${
+                    dualCompare
+                      ? 'grid-cols-1 grid-rows-2 xl:grid-cols-2 xl:grid-rows-1 gap-0.5 bg-slate-300'
+                      : 'grid-cols-1 grid-rows-1'
+                  }`}
+                >
+                  <div className="relative h-full w-full min-h-0 min-w-0 overflow-hidden bg-[#eaeff4]">
                     <EnergyViewport
                       systemId={systemId}
                       parts={activeModule.parts}
@@ -870,6 +876,7 @@ export default function App() {
                       showPins={showPins}
                       cameraPreset={cameraPreset}
                       atmosphere={{ timeOfDay, weather: weatherCond }}
+                      layoutKey={dualCompare ? 'dual' : 'single'}
                       weatherParticleMode={weatherParticleMode}
                       snapshotToken={snapshotToken}
                       onSnapshotDataUrl={handleSnapshotDataUrl}
@@ -890,7 +897,7 @@ export default function App() {
                     />
                   </div>
                   {dualCompare && compareSnapshot && (
-                    <div className="relative h-full w-full bg-[#eaeff4]">
+                    <div className="relative h-full w-full min-h-0 min-w-0 overflow-hidden bg-[#eaeff4]">
                       <EnergyViewport
                         systemId={compareSystemId}
                         parts={compareModule.parts}
@@ -1075,20 +1082,27 @@ export default function App() {
                           onChange={(e) => setExplodeFactor(Number(e.target.value))}
                           className="mt-2 h-1.5 w-full cursor-pointer accent-blue-700"
                         />
-                        <div className="mt-2 flex items-center justify-between gap-1 text-[10px]">
+                        <div className="mt-2 grid grid-cols-3 gap-1 text-[10px]">
                           <button
                             type="button"
                             onClick={() => setExplodeFactor(0)}
-                            className="rounded border border-slate-200 px-2 py-0.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                            className="rounded border border-slate-200 py-0.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
                           >
-                            Assembled
+                            0%
                           </button>
                           <button
                             type="button"
-                            onClick={() => setExplodeFactor(0.75)}
-                            className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                            onClick={() => setExplodeFactor(0.5)}
+                            className="rounded border border-blue-200 bg-blue-50 py-0.5 font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
                           >
-                            75%
+                            50%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExplodeFactor(1)}
+                            className="rounded border border-blue-200 bg-blue-50 py-0.5 font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                          >
+                            100%
                           </button>
                         </div>
                       </div>

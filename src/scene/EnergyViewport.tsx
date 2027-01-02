@@ -46,6 +46,8 @@ const _cGroundDay = new THREE.Color('#ffffff');
 const _cGroundNight = new THREE.Color('#64748b');
 const _meshBox = new THREE.Box3();
 const _projVec = new THREE.Vector3();
+const _parentQuat = new THREE.Quaternion();
+const _tmpLocal = new THREE.Vector3();
 
 export type CameraPresetId = 'iso' | 'front' | 'top' | 'close';
 
@@ -56,8 +58,10 @@ export interface SceneAtmosphere {
 
 interface ExplodePartEntry {
   obj: THREE.Object3D;
-  restPos: THREE.Vector3;
-  dir: THREE.Vector3;
+  worldOffset: THREE.Vector3;
+  lastAppliedLocal: THREE.Vector3;
+  restWorldCenter: THREE.Vector3;
+  partId?: string;
 }
 
 interface PinAnchor {
@@ -92,6 +96,7 @@ interface EnergyViewportProps {
   showPins?: boolean;
   cameraPreset?: { id: CameraPresetId; token: number } | null;
   atmosphere?: SceneAtmosphere;
+  layoutKey?: string;
   weatherParticleMode?: 'none' | 'rain' | 'dust' | 'snow';
   snapshotToken?: number;
   onSnapshotDataUrl?: (dataUrl: string) => void;
@@ -137,6 +142,7 @@ export function EnergyViewport({
   showPins = false,
   cameraPreset = null,
   atmosphere,
+  layoutKey = 'single',
   weatherParticleMode = 'none',
   snapshotToken = 0,
   onSnapshotDataUrl,
@@ -189,8 +195,11 @@ export function EnergyViewport({
   const originalColorsRef = useRef<Map<THREE.MeshStandardMaterial, OriginalMatState>>(new Map());
   const cachedMeshesRef = useRef<CachedMeshEntry[]>([]);
   const explodeEntriesRef = useRef<ExplodePartEntry[]>([]);
+  const explodeLeaderLinesRef = useRef<THREE.LineSegments | null>(null);
+  const explodeLeaderAttrRef = useRef<THREE.BufferAttribute | null>(null);
   const explodeRadiusRef = useRef(4);
   const explodeCurrentRef = useRef(0);
+  const syncViewportRef = useRef<((reframe: boolean) => void) | null>(null);
   const arrowGroupRef = useRef<THREE.Group | null>(null);
   const arrowBoundsRef = useRef<{ min: THREE.Vector3; max: THREE.Vector3; tall: boolean }>({
     min: new THREE.Vector3(-4, 1, 0),
@@ -198,6 +207,8 @@ export function EnergyViewport({
     tall: false,
   });
   const pinAnchorsRef = useRef<PinAnchor[]>([]);
+  const pinRestPositionsRef = useRef<THREE.Vector3[]>([]);
+  const pinPartMapRef = useRef<Map<string, ExplodePartEntry[]>>(new Map());
   const overlayBlendRef = useRef(0);
   const lastOverlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
 
@@ -228,6 +239,30 @@ export function EnergyViewport({
       onSnapshotDataUrlRef.current(url);
     }
   }, [snapshotToken]);
+
+  // Re-sync canvas size, aspect ratio, and framing when switching single <-> Compare 3D
+  useEffect(() => {
+    const id1 = requestAnimationFrame(() => {
+      syncViewportRef.current?.(true);
+    });
+    const id2 = window.setTimeout(() => {
+      syncViewportRef.current?.(true);
+    }, 120);
+    return () => {
+      cancelAnimationFrame(id1);
+      window.clearTimeout(id2);
+    };
+  }, [layoutKey]);
+
+  // Gently frame the assembly when expanding or collapsing exploded view
+  const prevExplodeBucketRef = useRef(0);
+  useEffect(() => {
+    const bucket = explodeFactor > 0.65 ? 2 : explodeFactor > 0.15 ? 1 : 0;
+    if (bucket !== prevExplodeBucketRef.current) {
+      prevExplodeBucketRef.current = bucket;
+      syncViewportRef.current?.(true);
+    }
+  }, [explodeFactor]);
 
   const sceneHandleRef = useRef<SceneHandle | null>(null);
   const rootSceneRef = useRef<THREE.Scene | null>(null);
@@ -272,28 +307,194 @@ export function EnergyViewport({
       tall: size.y > size.x * 1.15,
     };
 
-    // Collect top-level subsystem children for clean exploded assembly expansion
-    let candidates = group.children.filter((c) => c.visible);
-    if (candidates.length === 1 && candidates[0].children.length >= 2) {
-      candidates = candidates[0].children.filter((c) => c.visible);
+    // Recursively unpack nested container groups into coherent engineering sub-assemblies
+    // Skip contact shadow planes, flow dots, and thin flat helper slabs
+    const isHelperOrFlat = (obj: THREE.Object3D): boolean => {
+      if (!obj.visible) return true;
+      if (obj.userData.noHighlight && !obj.userData.partId) return true;
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        if (m.userData.noHighlight) return true;
+        const b = new THREE.Box3().setFromObject(m);
+        if (b.isEmpty()) return true;
+        const s = new THREE.Vector3();
+        b.getSize(s);
+        // Skip ultra-thin ground contact planes
+        if (s.y < 0.08 && Math.max(s.x, s.z) > 3.5) return true;
+      }
+      return false;
+    };
+
+    const hasDistinctPartChildren = (g: THREE.Object3D): boolean => {
+      const subGroups = g.children.filter((c) => !isHelperOrFlat(c) && (c as THREE.Group).isGroup);
+      if (subGroups.length >= 2) return true;
+      const partIds = new Set<string>();
+      for (const c of g.children) {
+        if (isHelperOrFlat(c)) continue;
+        if (typeof c.userData.partId === 'string') partIds.add(c.userData.partId);
+      }
+      return partIds.size >= 2;
+    };
+
+    const rawSubAssemblies: THREE.Object3D[] = [];
+    const gatherSubAssemblies = (parent: THREE.Object3D, depth: number) => {
+      for (const child of parent.children) {
+        if (isHelperOrFlat(child)) continue;
+        const isGroup = child.children.length > 0 && !(child as THREE.Mesh).isMesh;
+        if (isGroup && depth < 2 && hasDistinctPartChildren(child)) {
+          gatherSubAssemblies(child, depth + 1);
+        } else {
+          const b = new THREE.Box3().setFromObject(child);
+          if (!b.isEmpty()) {
+            const s = new THREE.Vector3();
+            b.getSize(s);
+            if (Math.max(s.x, s.y, s.z) > 0.08) {
+              rawSubAssemblies.push(child);
+            }
+          }
+        }
+      }
+    };
+    gatherSubAssemblies(group, 0);
+
+    // Fallback if a scene has only 1 wrapped object
+    const candidates = rawSubAssemblies.length >= 2 ? rawSubAssemblies : group.children.filter((c) => !isHelperOrFlat(c));
+
+    // Compute real bounding box center (excluding helper planes)
+    const assemblyBox = new THREE.Box3();
+    for (const c of candidates) {
+      const cb = new THREE.Box3().setFromObject(c);
+      if (!cb.isEmpty()) assemblyBox.union(cb);
     }
-    const explodeList: ExplodePartEntry[] = candidates.map((child, idx) => {
+    const asmCenter = new THREE.Vector3();
+    const asmSize = new THREE.Vector3();
+    if (!assemblyBox.isEmpty()) {
+      assemblyBox.getCenter(asmCenter);
+      assemblyBox.getSize(asmSize);
+    } else {
+      asmCenter.copy(center);
+      asmSize.copy(size);
+    }
+    const refSpan = Math.max(2.5, Math.min(11, Math.max(asmSize.x, asmSize.y, asmSize.z)));
+    explodeRadiusRef.current = refSpan;
+    explodeCurrentRef.current = 0;
+
+    // Identify lowest/base item so it remains anchored on the grid floor
+    const entriesWithBox = candidates.map((child, idx) => {
       const box = new THREE.Box3().setFromObject(child);
       const cc = new THREE.Vector3();
-      if (!box.isEmpty()) {
-        box.getCenter(cc);
+      const cs = new THREE.Vector3();
+      box.getCenter(cc);
+      box.getSize(cs);
+      const pid = typeof child.userData.partId === 'string' ? child.userData.partId : undefined;
+      return { child, box, cc, cs, pid, idx };
+    });
+
+    const minAsmY = assemblyBox.isEmpty() ? 0 : assemblyBox.min.y;
+    const dominantAxis: 'x' | 'y' | 'z' =
+      asmSize.y > asmSize.x * 1.15 && asmSize.y > asmSize.z * 1.15
+        ? 'y'
+        : asmSize.x >= asmSize.z
+          ? 'x'
+          : 'z';
+
+    // Detect transparent outer shell / casing / nacelle groups so they lift cleanly upward
+    const isOuterShell = (obj: THREE.Object3D, pid?: string): boolean => {
+      if (pid && /shell|casing|nacelle|housing|enclosure|canopy|vessel|dome/i.test(pid)) return true;
+      let hasTrans = false;
+      obj.traverse((ch) => {
+        const mesh = ch as THREE.Mesh;
+        if (mesh.isMesh) {
+          const mat = mesh.material as THREE.MeshStandardMaterial;
+          if (mat && mat.transparent) hasTrans = true;
+        }
+      });
+      return hasTrans;
+    };
+
+    const partMap = new Map<string, ExplodePartEntry[]>();
+    const explodeList: ExplodePartEntry[] = entriesWithBox.map((item) => {
+      const isBase =
+        item.box.min.y <= minAsmY + 0.15 &&
+        item.cs.y < asmSize.y * 0.35 &&
+        Boolean(item.pid && /base|found|plinth|pad|ground|frame|skid|rail|concrete/i.test(item.pid) || item.cc.y < asmCenter.y - asmSize.y * 0.25);
+
+      const rel = item.cc.clone().sub(asmCenter);
+      const offset = new THREE.Vector3();
+
+      if (isBase) {
+        // Keep foundations grounded on the CAD grid floor
+        offset.set(0, 0, 0);
+      } else if (isOuterShell(item.child, item.pid)) {
+        // Lift cutaway outer shell/nacelle cleanly up and slightly back to expose internals
+        const radialX = Math.abs(rel.x) > 0.2 ? Math.sign(rel.x) * refSpan * 0.12 : 0;
+        offset.set(radialX, refSpan * 0.34, -refSpan * 0.18);
+      } else if (dominantAxis === 'y') {
+        // Vertical stack (e.g., wind turbine, reactor, tower): stagger upward + radial along shaft
+        const heightFrac = asmSize.y > 0.2 ? (item.cc.y - minAsmY) / asmSize.y : 0.5;
+        const liftY = Math.max(0, heightFrac * refSpan * 0.28);
+        const horizLen = Math.hypot(rel.x, rel.z);
+        if (horizLen > 0.25) {
+          offset.set(
+            (rel.x / horizLen) * refSpan * 0.26,
+            liftY,
+            (rel.z / horizLen) * refSpan * 0.32,
+          );
+        } else {
+          // Axial internals sitting on centerline (shaft/rotor/gearbox/generator)
+          const ang = (item.idx / Math.max(1, entriesWithBox.length)) * Math.PI * 2;
+          offset.set(Math.cos(ang) * refSpan * 0.14, liftY, Math.sin(ang) * refSpan * 0.14);
+        }
       } else {
-        cc.copy(child.position);
+        // Horizontal plant / array: clean radial + axial expansion, never going below floor
+        const radial = rel.clone();
+        if (radial.lengthSq() < 0.08) {
+          const ang = (item.idx / Math.max(1, entriesWithBox.length)) * Math.PI * 2;
+          radial.set(Math.cos(ang), 0.35, Math.sin(ang));
+        }
+        radial.normalize();
+        offset.set(
+          radial.x * refSpan * 0.36,
+          Math.max(0, radial.y * refSpan * 0.28 + refSpan * 0.08),
+          radial.z * refSpan * 0.32,
+        );
       }
-      const dir = cc.sub(center);
-      if (dir.lengthSq() < 0.04) {
-        const ang = (idx / Math.max(1, candidates.length)) * Math.PI * 2;
-        dir.set(Math.cos(ang), 0.32, Math.sin(ang));
+
+      // Clamp so no exploded part plunges below the CAD floor (y = 0)
+      if (item.box.min.y + offset.y < 0.02) {
+        offset.y = Math.max(0, 0.02 - item.box.min.y);
       }
-      dir.normalize();
-      return { obj: child, restPos: child.position.clone(), dir };
+
+      const entry: ExplodePartEntry = {
+        obj: item.child,
+        worldOffset: offset,
+        lastAppliedLocal: new THREE.Vector3(),
+        restWorldCenter: item.cc.clone(),
+        partId: item.pid,
+      };
+      if (item.pid) {
+        const list = partMap.get(item.pid) ?? [];
+        list.push(entry);
+        partMap.set(item.pid, list);
+      }
+      return entry;
     });
     explodeEntriesRef.current = explodeList;
+    pinPartMapRef.current = partMap;
+
+    // Reset leader line geometry size cleanly
+    const leaderLines = explodeLeaderLinesRef.current;
+    if (leaderLines) {
+      const MAX_SEG_VERTS = Math.max(2, explodeList.length * 2);
+      const posArr = new Float32Array(MAX_SEG_VERTS * 3);
+      const newGeo = new THREE.BufferGeometry();
+      const attr = new THREE.BufferAttribute(posArr, 3);
+      newGeo.setAttribute('position', attr);
+      newGeo.setDrawRange(0, 0);
+      leaderLines.geometry.dispose();
+      leaderLines.geometry = newGeo;
+      explodeLeaderAttrRef.current = attr;
+    }
 
     // Build pin anchors using part focusTarget or distributed bounding-box sample points
     const pList = partsRef.current.slice(0, 6);
@@ -345,6 +546,7 @@ export function EnergyViewport({
         ),
       };
     });
+    pinRestPositionsRef.current = pinAnchorsRef.current.map((a) => a.worldPos.clone());
   };
 
   // Reset camera when requested
@@ -469,6 +671,8 @@ export function EnergyViewport({
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.06;
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.domElement.style.position = 'absolute';
+      renderer.domElement.style.inset = '0';
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
@@ -554,6 +758,23 @@ export function EnergyViewport({
       weatherPoints.visible = false;
       weatherPoints.frustumCulled = false;
       scene.add(weatherPoints);
+
+      // Subtle CAD Explosion Leader Lines connecting assembled anchor to exploded centroid
+      const leaderGeo = new THREE.BufferGeometry();
+      const leaderAttr = new THREE.BufferAttribute(new Float32Array(6), 3);
+      leaderGeo.setAttribute('position', leaderAttr);
+      leaderGeo.setDrawRange(0, 0);
+      const leaderMat = new THREE.LineBasicMaterial({
+        color: '#475569',
+        transparent: true,
+        opacity: 0.48,
+        depthTest: true,
+      });
+      const leaderLines = new THREE.LineSegments(leaderGeo, leaderMat);
+      leaderLines.frustumCulled = false;
+      scene.add(leaderLines);
+      explodeLeaderLinesRef.current = leaderLines;
+      explodeLeaderAttrRef.current = leaderAttr;
 
       // Instant guaranteed crisp PNG capture (renders directly before readback, zero overhead otherwise)
       capturePngRef.current = () => {
@@ -779,21 +1000,43 @@ export function EnergyViewport({
     let resizeRafId = 0;
     let lastW = width;
     let lastH = height;
-    const ro = new ResizeObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      if (!entry) return;
-      const w = Math.max(1, Math.round(entry.contentRect.width));
-      const h = Math.max(1, Math.round(entry.contentRect.height));
-      if (w === lastW && h === lastH) return;
-      if (resizeRafId) cancelAnimationFrame(resizeRafId);
-      resizeRafId = requestAnimationFrame(() => {
-        resizeRafId = 0;
-        if (disposed) return;
+    const applyResizeAndFrame = (reframe: boolean) => {
+      if (disposed) return;
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      if (w < 8 || h < 8) return;
+      if (w !== lastW || h !== lastH) {
         lastW = w;
         lastH = h;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
+      }
+      if (reframe && sceneHandleRef.current) {
+        const handle = sceneHandleRef.current;
+        const expBoost = 1 + explodeFactorRef.current * 0.42;
+        const tgt = new THREE.Vector3(...handle.defaultTarget);
+        const basePos = new THREE.Vector3(...handle.defaultCameraPos);
+        const dir = basePos.clone().sub(tgt);
+        const aspectBoost = camera.aspect < 0.95 ? 1.18 : 1.0;
+        const nextPos = tgt.clone().addScaledVector(dir, expBoost * aspectBoost);
+        cameraGoalRef.current = { pos: nextPos, target: tgt };
+      }
+    };
+    syncViewportRef.current = applyResizeAndFrame;
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const w = Math.max(0, Math.round(entry.contentRect.width));
+      const h = Math.max(0, Math.round(entry.contentRect.height));
+      if (w < 8 || h < 8) return;
+      if (w === lastW && h === lastH) return;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        applyResizeAndFrame(false);
       });
     });
     ro.observe(container);
@@ -916,6 +1159,17 @@ export function EnergyViewport({
       groundMat.color.lerp(_tmpGroundGoal, dampK);
 
       if (sceneHandleRef.current) {
+        // 1) Remove previous frame's explode offset BEFORE scene.update() so animations never drift
+        const entries = explodeEntriesRef.current;
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          if (e.lastAppliedLocal.lengthSq() > 1e-8) {
+            e.obj.position.sub(e.lastAppliedLocal);
+            e.lastAppliedLocal.set(0, 0, 0);
+          }
+        }
+
+        // 2) Run native system physics/animation update cleanly in assembled local space
         sceneHandleRef.current.update(
           signalsRef.current,
           elapsedSim,
@@ -924,17 +1178,68 @@ export function EnergyViewport({
           showFlowsRef.current,
         );
 
-        // Smooth Exploded View subsystem offset (zero allocation)
+        // 3) Smoothly damp explode factor & reapply offset in each part's parent-local frame
         const targetExplode = Math.max(0, Math.min(1, explodeFactorRef.current));
         const prevExplode = explodeCurrentRef.current;
-        const nextExplode = THREE.MathUtils.damp(prevExplode, targetExplode, 6.5, dt);
+        const nextExplode =
+          Math.abs(targetExplode - prevExplode) < 0.0008
+            ? targetExplode
+            : THREE.MathUtils.damp(prevExplode, targetExplode, 7.0, dt);
         explodeCurrentRef.current = nextExplode;
-        if (Math.abs(nextExplode - prevExplode) > 0.0005 || nextExplode > 0.001) {
-          const dist = nextExplode * explodeRadiusRef.current * 0.42;
-          const entries = explodeEntriesRef.current;
+
+        const leaderLines = explodeLeaderLinesRef.current;
+        const leaderAttr = explodeLeaderAttrRef.current;
+
+        if (nextExplode > 0.001) {
+          const arr = leaderAttr ? (leaderAttr.array as Float32Array) : null;
+          let segVerts = 0;
+
           for (let i = 0; i < entries.length; i++) {
             const e = entries[i];
-            e.obj.position.copy(e.restPos).addScaledVector(e.dir, dist);
+            if (e.worldOffset.lengthSq() < 1e-5) continue;
+            // Convert world explode vector into parent's local frame (handles yawing/rotated groups!)
+            _tmpLocal.copy(e.worldOffset).multiplyScalar(nextExplode);
+            if (e.obj.parent) {
+              e.obj.parent.getWorldQuaternion(_parentQuat).invert();
+              _tmpLocal.applyQuaternion(_parentQuat);
+            }
+            e.obj.position.add(_tmpLocal);
+            e.lastAppliedLocal.copy(_tmpLocal);
+
+            // Populate CAD leader line segment: assembled anchor -> exploded centroid
+            if (arr && segVerts + 2 <= arr.length / 3) {
+              const vi = segVerts * 3;
+              arr[vi] = e.restWorldCenter.x;
+              arr[vi + 1] = e.restWorldCenter.y;
+              arr[vi + 2] = e.restWorldCenter.z;
+              arr[vi + 3] = e.restWorldCenter.x + e.worldOffset.x * nextExplode;
+              arr[vi + 4] = e.restWorldCenter.y + e.worldOffset.y * nextExplode;
+              arr[vi + 5] = e.restWorldCenter.z + e.worldOffset.z * nextExplode;
+              segVerts += 2;
+            }
+          }
+
+          if (leaderLines && leaderAttr) {
+            leaderLines.geometry.setDrawRange(0, segVerts);
+            leaderAttr.needsUpdate = true;
+            leaderLines.visible = segVerts > 0;
+          }
+        } else if (leaderLines) {
+          leaderLines.visible = false;
+        }
+
+        // Keep annotation pins locked onto exploded sub-assemblies
+        if (pinAnchorsRef.current.length === pinRestPositionsRef.current.length) {
+          for (let i = 0; i < pinAnchorsRef.current.length; i++) {
+            const a = pinAnchorsRef.current[i];
+            const rest = pinRestPositionsRef.current[i];
+            a.worldPos.copy(rest);
+            if (nextExplode > 0.001) {
+              const matches = pinPartMapRef.current.get(a.partId);
+              if (matches && matches.length > 0) {
+                a.worldPos.addScaledVector(matches[0].worldOffset, nextExplode);
+              }
+            }
           }
         }
 
@@ -1172,7 +1477,10 @@ export function EnergyViewport({
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       renderer.domElement.removeEventListener('webglcontextlost', handleLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleRestored);
+      syncViewportRef.current = null;
       capturePngRef.current = null;
+      explodeLeaderLinesRef.current?.geometry.dispose();
+      (explodeLeaderLinesRef.current?.material as THREE.Material | undefined)?.dispose();
       weatherGeo.dispose();
       weatherMat.dispose();
       envTex.dispose();
