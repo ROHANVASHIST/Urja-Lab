@@ -5,6 +5,7 @@
 
 import {
   Activity,
+  Camera,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -163,6 +164,7 @@ export default function App() {
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('off');
   const [showHudGauges, setShowHudGauges] = useState(false);
   const [resetCamToken, setResetCamToken] = useState(0);
+  const [snapshotToken, setSnapshotToken] = useState(0);
 
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [cutoutPartId, setCutoutPartId] = useState<string | null>(null);
@@ -283,6 +285,29 @@ export default function App() {
       }
     },
     [params, systemId],
+  );
+
+  const weatherParticleMode = useMemo<'none' | 'rain' | 'dust' | 'snow'>(() => {
+    const isCold =
+      activeCityId === 'reykjavik' || activeCityId === 'zurich' || activeCityId === 'edinburgh';
+    const isArid =
+      activeCityId === 'phoenix' || activeCityId === 'dubai' || activeCityId === 'new-delhi';
+    if (isCold && (weatherCond === 'overcast' || weatherCond === 'storm')) return 'snow';
+    if (weatherCond === 'storm') return 'rain';
+    if (isArid) return 'dust';
+    return 'none';
+  }, [activeCityId, weatherCond]);
+
+  const handleSnapshotDataUrl = useCallback(
+    (dataUrl: string) => {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `urja-lab-${systemId}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    },
+    [systemId],
   );
 
   // Lightweight synchronous snapshot for optional side-by-side Dual 3D Lab compare (zero extra worker)
@@ -841,6 +866,9 @@ export default function App() {
                       showPins={showPins}
                       cameraPreset={cameraPreset}
                       atmosphere={{ timeOfDay, weather: weatherCond }}
+                      weatherParticleMode={weatherParticleMode}
+                      snapshotToken={snapshotToken}
+                      onSnapshotDataUrl={handleSnapshotDataUrl}
                       playing={playing && !isReplaying}
                       overlayMode={overlayMode}
                       activeFaults={activeFaults}
@@ -871,6 +899,7 @@ export default function App() {
                         showPins={showPins}
                         cameraPreset={cameraPreset}
                         atmosphere={{ timeOfDay, weather: weatherCond }}
+                        weatherParticleMode={weatherParticleMode}
                         playing={playing && !isReplaying}
                         overlayMode={overlayMode}
                         resetToken={resetCamToken}
@@ -1287,6 +1316,15 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setSnapshotToken((t) => t + 1)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/92 px-2 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-white cursor-pointer whitespace-nowrap"
+                    title="Export high-res PNG snapshot of the 3D scene"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    PNG
+                  </button>
                   <button
                     type="button"
                     onClick={() => setResetCamToken((t) => t + 1)}

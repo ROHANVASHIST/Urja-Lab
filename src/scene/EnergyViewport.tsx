@@ -92,6 +92,9 @@ interface EnergyViewportProps {
   showPins?: boolean;
   cameraPreset?: { id: CameraPresetId; token: number } | null;
   atmosphere?: SceneAtmosphere;
+  weatherParticleMode?: 'none' | 'rain' | 'dust' | 'snow';
+  snapshotToken?: number;
+  onSnapshotDataUrl?: (dataUrl: string) => void;
   playing: boolean;
   overlayMode?: OverlayMode;
   /** @deprecated Prefer overlayMode */
@@ -134,6 +137,9 @@ export function EnergyViewport({
   showPins = false,
   cameraPreset = null,
   atmosphere,
+  weatherParticleMode = 'none',
+  snapshotToken = 0,
+  onSnapshotDataUrl,
   playing,
   overlayMode,
   thermalOverlay = false,
@@ -168,6 +174,9 @@ export function EnergyViewport({
   const explodeFactorRef = useRef(explodeFactor);
   const showPinsRef = useRef(showPins);
   const atmosphereRef = useRef<SceneAtmosphere | undefined>(atmosphere);
+  const weatherParticleModeRef = useRef<'none' | 'rain' | 'dust' | 'snow'>(weatherParticleMode);
+  const onSnapshotDataUrlRef = useRef(onSnapshotDataUrl);
+  const capturePngRef = useRef<(() => string | null) | null>(null);
   const playingRef = useRef(playing);
   const overlayModeRef = useRef<OverlayMode>(effectiveOverlayMode);
   const activeFaultsRef = useRef<ActiveFault[]>(activeFaults);
@@ -201,6 +210,8 @@ export function EnergyViewport({
   explodeFactorRef.current = explodeFactor;
   showPinsRef.current = showPins;
   atmosphereRef.current = atmosphere;
+  weatherParticleModeRef.current = weatherParticleMode;
+  onSnapshotDataUrlRef.current = onSnapshotDataUrl;
   playingRef.current = playing;
   overlayModeRef.current = effectiveOverlayMode;
   activeFaultsRef.current = activeFaults;
@@ -209,6 +220,14 @@ export function EnergyViewport({
   selectedPartRef.current = selectedPartId;
   onSelectPartRef.current = onSelectPart;
   onOpenCutoutRef.current = onOpenCutout;
+
+  useEffect(() => {
+    if (!snapshotToken || snapshotToken <= 0) return;
+    const url = capturePngRef.current?.();
+    if (url && onSnapshotDataUrlRef.current) {
+      onSnapshotDataUrlRef.current(url);
+    }
+  }, [snapshotToken]);
 
   const sceneHandleRef = useRef<SceneHandle | null>(null);
   const rootSceneRef = useRef<THREE.Scene | null>(null);
@@ -431,6 +450,11 @@ export function EnergyViewport({
     let hemi: THREE.HemisphereLight;
     let keyLight: THREE.DirectionalLight;
     let rimLight: THREE.DirectionalLight;
+    const PARTICLE_COUNT = 260;
+    let weatherGeo: THREE.BufferGeometry;
+    let weatherPosAttr: THREE.BufferAttribute;
+    let weatherMat: THREE.PointsMaterial;
+    let weatherPoints: THREE.Points;
     let envTex: THREE.Texture;
     let textures: ProceduralTextureSet;
     let camera: THREE.PerspectiveCamera;
@@ -507,6 +531,40 @@ export function EnergyViewport({
       rimLight = new THREE.DirectionalLight('#cfe2ff', 0.85);
       rimLight.position.set(-14, 10, -14);
       scene.add(rimLight);
+
+      // Zero-GC Weather Particle System (rain / dust / snow)
+      const pPositions = new Float32Array(PARTICLE_COUNT * 3);
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        pPositions[i * 3] = (Math.random() - 0.5) * 34;
+        pPositions[i * 3 + 1] = Math.random() * 18;
+        pPositions[i * 3 + 2] = (Math.random() - 0.5) * 34;
+      }
+      weatherGeo = new THREE.BufferGeometry();
+      weatherPosAttr = new THREE.BufferAttribute(pPositions, 3);
+      weatherGeo.setAttribute('position', weatherPosAttr);
+      weatherMat = new THREE.PointsMaterial({
+        color: '#93c5fd',
+        size: 0.18,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+        sizeAttenuation: true,
+      });
+      weatherPoints = new THREE.Points(weatherGeo, weatherMat);
+      weatherPoints.visible = false;
+      weatherPoints.frustumCulled = false;
+      scene.add(weatherPoints);
+
+      // Instant guaranteed crisp PNG capture (renders directly before readback, zero overhead otherwise)
+      capturePngRef.current = () => {
+        if (disposed) return null;
+        try {
+          renderer.render(scene, camera);
+          return renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      };
 
       // Lightweight reusable 3D directional flow chevron stream
       const arrowGroup = new THREE.Group();
@@ -1028,6 +1086,42 @@ export function EnergyViewport({
         }
       }
 
+      // Update live weather particles (zero GC, hidden when clear studio mode)
+      const pMode = weatherParticleModeRef.current;
+      if (pMode === 'none') {
+        weatherPoints.visible = false;
+      } else {
+        weatherPoints.visible = true;
+        if (pMode === 'rain') {
+          weatherMat.color.set('#93c5fd');
+          weatherMat.size = 0.18;
+          weatherMat.opacity = 0.62;
+        } else if (pMode === 'dust') {
+          weatherMat.color.set('#eab308');
+          weatherMat.size = 0.14;
+          weatherMat.opacity = 0.42;
+        } else {
+          weatherMat.color.set('#f8fafc');
+          weatherMat.size = 0.2;
+          weatherMat.opacity = 0.78;
+        }
+        const arr = weatherPosAttr.array as Float32Array;
+        const speedY = pMode === 'rain' ? 14.5 : pMode === 'snow' ? 1.8 : 0.25;
+        const speedX = pMode === 'dust' ? 3.2 : pMode === 'rain' ? 1.9 : 0.6;
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+          const ix = i * 3;
+          arr[ix] += speedX * dt + (pMode === 'snow' || pMode === 'dust' ? Math.sin(elapsedSim * 1.4 + i) * 0.45 * dt : 0);
+          arr[ix + 1] -= speedY * dt;
+          arr[ix + 2] += (pMode === 'dust' ? Math.cos(elapsedSim * 0.9 + i) * 0.6 * dt : 0.2 * dt);
+          if (arr[ix + 1] < 0.05) arr[ix + 1] = 17.5 + (i % 7) * 0.2;
+          if (arr[ix] > 17) arr[ix] = -17;
+          else if (arr[ix] < -17) arr[ix] = 17;
+          if (arr[ix + 2] > 17) arr[ix + 2] = -17;
+          else if (arr[ix + 2] < -17) arr[ix + 2] = 17;
+        }
+        weatherPosAttr.needsUpdate = true;
+      }
+
       renderer.render(scene, camera);
 
       // Project world-space annotation pins directly via DOM refs (zero React re-renders)
@@ -1078,6 +1172,9 @@ export function EnergyViewport({
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       renderer.domElement.removeEventListener('webglcontextlost', handleLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleRestored);
+      capturePngRef.current = null;
+      weatherGeo.dispose();
+      weatherMat.dispose();
       envTex.dispose();
       textures.dispose();
       renderer.dispose();

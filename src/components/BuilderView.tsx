@@ -24,6 +24,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -87,6 +88,11 @@ import { BuilderNodeQuickCard } from './BuilderNodeQuickCard';
 import { BuilderReportModal } from './BuilderReportModal';
 import { BuilderSplitInspectorDrawer } from './BuilderSplitInspectorDrawer';
 import { BuilderWiringDock } from './BuilderWiringDock';
+
+import { BuilderBookmarksPopover, ScenarioBookmark } from './BuilderBookmarksPopover';
+import { BuilderStressDrawer } from './BuilderStressDrawer';
+import { generateBuilderSchematicSvg } from '../physics/exportSchematicSvg';
+import type { StressCascadeResult } from '../physics/stressScenarios';
 
 const BuilderGridStudyModal = lazyRetry(() =>
   import('./BuilderGridStudyModal').then((m) => ({ default: m.BuilderGridStudyModal })),
@@ -188,9 +194,15 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   const [econModalTab, setEconModalTab] = useState<EconomicsModalTab>('economics');
   const [gridStudyOpen, setGridStudyOpen] = useState(false);
 
-  // Compare & Report modals
+  // Compare, Report & Stress Test drawer
   const [compareOpen, setCompareOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [stressOpen, setStressOpen] = useState(false);
+  const [stressHighlight, setStressHighlight] = useState<StressCascadeResult | null>(null);
+  const [stressBaseline, setStressBaseline] = useState<{
+    nodes: BuilderNodeRecord[];
+    edges: BuilderEdgeRecord[];
+  } | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -1148,6 +1160,45 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           </button>
           <button
             type="button"
+            onClick={() => {
+              setStressOpen((o) => {
+                if (o) setStressHighlight(null);
+                return !o;
+              });
+            }}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+              stressOpen || stressBaseline
+                ? 'border-red-500 bg-red-50 text-red-800 hover:bg-red-100'
+                : 'border-amber-300 bg-amber-50/80 text-amber-800 hover:bg-amber-100'
+            }`}
+            title="Stress-test this network with fault cascades and extreme grid events"
+          >
+            <ShieldAlert className="h-3 w-3" />
+            {stressBaseline ? 'Stress (Active)' : 'Stress Test'}
+          </button>
+          <BuilderBookmarksPopover
+            current={{
+              profileId,
+              nodes,
+              edges,
+              lcoe: networkEcon.lcoeWithCarbonUSDPerMWh,
+              carbonGPerKwh: dispatchSim.avgCo2GPerKwh,
+              efficiencyPct: network.efficiencyPct,
+              selfSuffPct: dispatchSim.selfSufficiencyPct,
+              capexMUSD: networkEcon.totalCapexMUSD,
+            }}
+            onRestore={(bm: ScenarioBookmark) => {
+              pushHistory(nodes, edges);
+              setNodes(bm.nodes.map((n) => ({ ...n, params: { ...n.params } })));
+              setEdges(bm.edges.map((e) => ({ ...e })));
+              setProfileId(bm.profileId);
+              setStressBaseline(null);
+              setStressHighlight(null);
+              showNotice('info', `Restored bookmark "${bm.label}"`);
+            }}
+          />
+          <button
+            type="button"
             onClick={() => openEconModal('economics')}
             className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50/70 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer whitespace-nowrap"
             title="Open CapEx, OpEx, LCOE, and carbon price analysis"
@@ -1211,6 +1262,26 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           >
             <Share2 className="h-3 w-3" />
             {shareFeedback ?? 'Share'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const svg = generateBuilderSchematicSvg(
+                topologyName || 'Urja Lab Network',
+                nodes,
+                edges,
+                network,
+                networkEcon,
+              );
+              const slug = (topologyName || 'network').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
+              downloadFile(svg, `urja-lab-schematic-${slug}.svg`, 'image/svg+xml;charset=utf-8;');
+              showNotice('info', 'Exported standalone vector SVG schematic');
+            }}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+            title="Export publication-ready vector SVG schematic"
+          >
+            <Download className="h-3 w-3" />
+            SVG
           </button>
           <button
             type="button"
@@ -1517,8 +1588,17 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                 const edgeEval = network.edgeResults[edge.id];
                 const isSelected = selectedEdgeId === edge.id;
                 const isIdle = edgeEval?.health === 'idle';
-                const isOverload = edgeEval?.health === 'overload';
-                const strokeColor = isIdle ? '#94a3b8' : isOverload ? '#dc2626' : meta.color;
+                const isOverload =
+                  edgeEval?.health === 'overload' ||
+                  Boolean(stressHighlight?.overloadedEdgeIds.includes(edge.id));
+                const isDropped = stressHighlight?.droppedEdgeId === edge.id;
+                const strokeColor = isDropped
+                  ? '#dc2626'
+                  : isIdle
+                    ? '#94a3b8'
+                    : isOverload
+                      ? '#dc2626'
+                      : meta.color;
                 const animDur = edgeEval
                   ? Math.max(1.2, Math.min(4.2, 3.6 - (edgeEval.utilizationPct / 100) * 1.4))
                   : 2.6;
@@ -1529,9 +1609,9 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                       d={pathD}
                       fill="none"
                       stroke={strokeColor}
-                      strokeWidth={isSelected ? 4 : isOverload ? 3.2 : 2.5}
-                      strokeDasharray={isIdle ? '6 6' : undefined}
-                      strokeOpacity={isSelected ? 1 : 0.85}
+                      strokeWidth={isSelected ? 4 : isDropped || isOverload ? 3.5 : 2.5}
+                      strokeDasharray={isDropped ? '5 4' : isIdle ? '6 6' : undefined}
+                      strokeOpacity={isSelected ? 1 : isDropped ? 0.95 : 0.85}
                     />
                     <circle cx={a.x} cy={a.y} r={3.5} fill={strokeColor} />
                     <circle cx={b.x} cy={b.y} r={4.2} fill={strokeColor} />
@@ -1651,6 +1731,8 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
               const selected = selectedNodeId === node.id || selectedNodeIds.includes(node.id);
               const isTripped = nr?.faultMode === 'tripped';
               const isDerated = nr?.faultMode === 'derated';
+              const isIslandedPreview = Boolean(stressHighlight?.islandedNodeIds.includes(node.id));
+              const isTrippedPreview = Boolean(stressHighlight?.trippedNodeIds.includes(node.id));
 
               return (
                 <div
@@ -1659,19 +1741,23 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                   style={{ left: node.x, top: node.y, width: NODE_WIDTH }}
                   onPointerDown={(e) => handleNodePointerDown(e, node)}
                   className={`absolute rounded-lg border bg-white shadow-sm select-none cursor-grab active:cursor-grabbing overflow-hidden ${
-                    isTripped
-                      ? 'border-red-500 ring-2 ring-red-500/20'
-                      : selected
-                        ? 'border-blue-700 ring-2 ring-blue-600/20'
-                        : 'border-slate-300'
+                    isIslandedPreview
+                      ? 'border-red-600 ring-2 ring-red-500/40 animate-pulse'
+                      : isTrippedPreview
+                        ? 'border-amber-500 ring-2 ring-amber-500/35'
+                        : isTripped
+                          ? 'border-red-500 ring-2 ring-red-500/20'
+                          : selected
+                            ? 'border-blue-700 ring-2 ring-blue-600/20'
+                            : 'border-slate-300'
                   }`}
                 >
                   {/* Node Header */}
                   <div
                     className={`flex items-start justify-between gap-2 border-b px-3 py-2 ${
-                      isTripped
+                      isTripped || isIslandedPreview
                         ? 'border-red-200 bg-red-50'
-                        : isDerated
+                        : isDerated || isTrippedPreview
                           ? 'border-amber-200 bg-amber-50'
                           : 'border-slate-100 bg-white'
                     }`}
@@ -1679,6 +1765,16 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-xs font-semibold text-slate-900">{node.label}</span>
+                        {isIslandedPreview && (
+                          <span className="rounded bg-red-700 px-1 py-0.5 font-mono text-[8px] font-bold text-white uppercase">
+                            Islanded
+                          </span>
+                        )}
+                        {!isIslandedPreview && isTrippedPreview && (
+                          <span className="rounded bg-amber-600 px-1 py-0.5 font-mono text-[8px] font-bold text-white uppercase">
+                            Stress
+                          </span>
+                        )}
                         {isTripped && (
                           <span className="rounded bg-red-700 px-1 py-0.5 font-mono text-[8px] font-bold text-white uppercase">
                             Trip
@@ -1689,7 +1785,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
                             50%
                           </span>
                         )}
-                        {nr?.isolated && !isTripped && (
+                        {nr?.isolated && !isTripped && !isIslandedPreview && (
                           <span className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[8px] font-semibold text-slate-600 uppercase">
                             Open
                           </span>
@@ -2803,6 +2899,42 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
             onClose={() => setGridStudyOpen(false)}
           />
         </Suspense>
+      )}
+
+      {/* Stress-Test Scenarios & Fault Cascade Drawer */}
+      {stressOpen && (
+        <BuilderStressDrawer
+          nodes={nodes}
+          edges={edges}
+          hasActiveStress={Boolean(stressBaseline)}
+          onHighlightCascade={(res) => setStressHighlight(res)}
+          onApplyScenario={(res) => {
+            if (!stressBaseline) {
+              setStressBaseline({
+                nodes: nodes.map((n) => ({ ...n, params: { ...n.params } })),
+                edges: edges.map((e) => ({ ...e })),
+              });
+            }
+            pushHistory(nodes, edges);
+            setNodes(res.stressedNodes);
+            setEdges(res.stressedEdges);
+            setStressHighlight(res);
+            showNotice('warn', `Applied stress scenario: ${res.findings[0] ?? res.status}`);
+          }}
+          onRestoreBaseline={() => {
+            if (stressBaseline) {
+              setNodes(stressBaseline.nodes);
+              setEdges(stressBaseline.edges);
+              setStressBaseline(null);
+            }
+            setStressHighlight(null);
+            showNotice('info', 'Restored pre-stress baseline network');
+          }}
+          onClose={() => {
+            setStressOpen(false);
+            setStressHighlight(null);
+          }}
+        />
       )}
     </div>
   );
