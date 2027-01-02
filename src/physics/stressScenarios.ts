@@ -1,4 +1,4 @@
-import { evaluateBuilderNetwork } from './builderEngine';
+import { canConnectPorts, evaluateBuilderNetwork, getNodePorts } from './builderEngine';
 import type { BuilderEdgeRecord, BuilderNodeRecord } from './storage';
 import type { SystemId } from './types';
 
@@ -241,3 +241,183 @@ export function evaluateStressCascade(
     findings,
   };
 }
+
+export interface StressMitigation {
+  id: string;
+  title: string;
+  impactLabel: string;
+  description: string;
+  nextNodes: BuilderNodeRecord[];
+  nextEdges: BuilderEdgeRecord[];
+}
+
+const STORAGE_IDS = new Set<SystemId>([
+  'battery',
+  'pumped-hydro',
+  'flow-battery',
+  'thermal-storage',
+  'flywheel',
+  'supercapacitor',
+]);
+
+/**
+ * Generates concrete one-click engineering mitigations tailored to the active stress cascade.
+ */
+export function computeStressMitigations(
+  nodes: BuilderNodeRecord[],
+  edges: BuilderEdgeRecord[],
+  result: StressCascadeResult,
+): StressMitigation[] {
+  const cloneNodes = () => nodes.map((n) => ({ ...n, params: { ...n.params } }));
+  const cloneEdges = () => edges.map((e) => ({ ...e }));
+  const fixes: StressMitigation[] = [];
+
+  // Fix 1: Reconnect islanded node(s) using valid matching ports
+  if (result.droppedEdgeId || result.islandedNodeIds.length > 0) {
+    const nextNodes = cloneNodes();
+    const nextEdges = cloneEdges();
+    let changed = false;
+
+    for (const isoId of result.islandedNodeIds) {
+      const target = nextNodes.find((n) => n.id === isoId);
+      const partner = nextNodes.find((n) => n.id !== isoId && !result.islandedNodeIds.includes(n.id));
+      if (!target || !partner) continue;
+      const alreadyLinked = nextEdges.some(
+        (e) =>
+          (e.fromNodeId === partner.id && e.toNodeId === target.id) ||
+          (e.fromNodeId === target.id && e.toNodeId === partner.id),
+      );
+      if (alreadyLinked) continue;
+
+      const pOuts = getNodePorts(partner.systemId).filter((p) => p.direction !== 'in');
+      const tIns = getNodePorts(target.systemId).filter((p) => p.direction !== 'out');
+      let linked = false;
+      for (const outP of pOuts) {
+        for (const inP of tIns) {
+          if (canConnectPorts(partner.id, outP, target.id, inP).ok) {
+            nextEdges.push({
+              id: `e-tie-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+              fromNodeId: partner.id,
+              fromPortId: outP.id,
+              toNodeId: target.id,
+              toPortId: inP.id,
+              portType: outP.type,
+            });
+            changed = true;
+            linked = true;
+            break;
+          }
+        }
+        if (linked) break;
+      }
+      if (!linked) {
+        const tOuts = getNodePorts(target.systemId).filter((p) => p.direction !== 'in');
+        const pIns = getNodePorts(partner.systemId).filter((p) => p.direction !== 'out');
+        for (const outP of tOuts) {
+          for (const inP of pIns) {
+            if (canConnectPorts(target.id, outP, partner.id, inP).ok) {
+              nextEdges.push({
+                id: `e-tie-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+                fromNodeId: target.id,
+                fromPortId: outP.id,
+                toNodeId: partner.id,
+                toPortId: inP.id,
+                portType: outP.type,
+              });
+              changed = true;
+              break;
+            }
+          }
+          if (changed) break;
+        }
+      }
+    }
+
+    if (changed) {
+      fixes.push({
+        id: 'reinforce-corridor',
+        title: 'Add Redundant Tie-Line to Islanded Block',
+        impactLabel: 'Restores N-1 path',
+        description: `Connects ${result.islandedNodeIds.length} islanded block(s) via a compatible parallel corridor.`,
+        nextNodes,
+        nextEdges,
+      });
+    }
+  }
+
+  // Fix 2: Scale firm/storage blocks when reserve is tight or power is unserved
+  if (result.unservedMW > 0.5 || result.reserveMarginPct < 15) {
+    const nextNodes = cloneNodes();
+    const scaleTargets = nextNodes.filter(
+      (n) => STORAGE_IDS.has(n.systemId) || (GEN_IDS.has(n.systemId) && !SOLAR_IDS.has(n.systemId) && !WIND_IDS.has(n.systemId)),
+    );
+    const pool = scaleTargets.length > 0 ? scaleTargets : nextNodes.filter((n) => GEN_IDS.has(n.systemId));
+    let scaledCount = 0;
+
+    for (const n of pool) {
+      for (const k of Object.keys(n.params)) {
+        if (/capacity|power|mw|mwh|kwh|scale|count|turbines|size|rating/i.test(k) && !/temp|cost|price|soc/i.test(k)) {
+          n.params[k] = Number((n.params[k] * 1.35).toFixed(1));
+          scaledCount += 1;
+          break;
+        }
+      }
+      if (n.faultMode !== 'nominal') n.faultMode = 'nominal';
+    }
+
+    if (scaledCount > 0) {
+      fixes.push({
+        id: 'expand-firm-reserve',
+        title: 'Expand Firm Capacity & Storage (+35%)',
+        impactLabel: '+Reserve Margin',
+        description: `Upscales ${scaledCount} dispatchable or storage block(s) and clears derated states to absorb shortfall.`,
+        nextNodes,
+        nextEdges: cloneEdges(),
+      });
+    }
+  }
+
+  // Fix 3: Fuel shock hedge — shift fuel blocks down and scale renewables
+  if (result.scenario.id === 'fuel-shock' || result.costImpactPct >= 22) {
+    const nextNodes = cloneNodes();
+    let shifted = 0;
+    for (const n of nextNodes) {
+      if (SOLAR_IDS.has(n.systemId) || WIND_IDS.has(n.systemId) || STORAGE_IDS.has(n.systemId)) {
+        for (const k of Object.keys(n.params)) {
+          if (/capacity|power|area|mw|mwh|scale|count|turbines|rating/i.test(k) && !/temp|wind|irradiance|soc/i.test(k)) {
+            n.params[k] = Number((n.params[k] * 1.3).toFixed(1));
+            shifted += 1;
+            break;
+          }
+        }
+      }
+    }
+    if (shifted > 0) {
+      fixes.push({
+        id: 'hedge-clean-mix',
+        title: 'Shift Mix to Clean Generation (+30%)',
+        impactLabel: '-Fuel Exposure',
+        description: `Expands ${shifted} renewable & storage block(s) to hedge against fuel and peak price spikes.`,
+        nextNodes,
+        nextEdges: cloneEdges(),
+      });
+    }
+  }
+
+  // Fix 4: Clear faults & deratings to restore nominal dispatch
+  if (nodes.some((n) => n.faultMode !== 'nominal')) {
+    const nextNodes = cloneNodes();
+    for (const n of nextNodes) n.faultMode = 'nominal';
+    fixes.push({
+      id: 'clear-all-faults',
+      title: 'Reset All Tripped & Derated Blocks',
+      impactLabel: 'Nominal Restore',
+      description: 'Clears simulated fault overrides across all blocks on the canvas.',
+      nextNodes,
+      nextEdges: cloneEdges(),
+    });
+  }
+
+  return fixes;
+}
+

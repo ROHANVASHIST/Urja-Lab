@@ -28,6 +28,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  TrendingDown,
   Undo2,
   Upload,
   X,
@@ -90,6 +91,7 @@ import { BuilderSplitInspectorDrawer } from './BuilderSplitInspectorDrawer';
 import { BuilderWiringDock } from './BuilderWiringDock';
 
 import { BuilderBookmarksPopover, ScenarioBookmark } from './BuilderBookmarksPopover';
+import { BuilderOptimizerModal } from './BuilderOptimizerModal';
 import { BuilderStressDrawer } from './BuilderStressDrawer';
 import { generateBuilderSchematicSvg } from '../physics/exportSchematicSvg';
 import type { StressCascadeResult } from '../physics/stressScenarios';
@@ -197,6 +199,7 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
   // Compare, Report & Stress Test drawer
   const [compareOpen, setCompareOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [optimizerOpen, setOptimizerOpen] = useState(false);
   const [stressOpen, setStressOpen] = useState(false);
   const [stressHighlight, setStressHighlight] = useState<StressCascadeResult | null>(null);
   const [stressBaseline, setStressBaseline] = useState<{
@@ -1157,6 +1160,15 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
           >
             <Activity className="h-3 w-3" />
             Grid Study
+          </button>
+          <button
+            type="button"
+            onClick={() => setOptimizerOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50/85 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+            title="Automatically scale blocks to minimize LCOE under reliability & carbon targets"
+          >
+            <TrendingDown className="h-3 w-3" />
+            Optimize
           </button>
           <button
             type="button"
@@ -2921,6 +2933,13 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
             setStressHighlight(res);
             showNotice('warn', `Applied stress scenario: ${res.findings[0] ?? res.status}`);
           }}
+          onApplyFix={(fix) => {
+            pushHistory(nodes, edges);
+            setNodes(fix.nextNodes);
+            setEdges(fix.nextEdges);
+            setStressHighlight(null);
+            showNotice('info', `Applied fix: ${fix.title}`);
+          }}
           onRestoreBaseline={() => {
             if (stressBaseline) {
               setNodes(stressBaseline.nodes);
@@ -2934,6 +2953,22 @@ export function BuilderView({ onOpenSystemInLab, initialTopology }: BuilderViewP
             setStressOpen(false);
             setStressHighlight(null);
           }}
+        />
+      )}
+
+      {/* Automated Lowest-LCOE Mix Optimizer Modal */}
+      {optimizerOpen && (
+        <BuilderOptimizerModal
+          nodes={nodes}
+          edges={edges}
+          profile={weatherProfile}
+          assumptions={econAssumptions}
+          onApply={(optimizedNodes, summary) => {
+            pushHistory(nodes, edges);
+            setNodes(optimizedNodes);
+            showNotice('info', summary);
+          }}
+          onClose={() => setOptimizerOpen(false)}
         />
       )}
     </div>

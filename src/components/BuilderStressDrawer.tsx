@@ -1,9 +1,11 @@
-import { AlertTriangle, CheckCircle2, RotateCcw, ShieldAlert, X, Zap } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RotateCcw, ShieldAlert, Wrench, X, Zap } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  computeStressMitigations,
   evaluateStressCascade,
   STRESS_SCENARIOS,
   StressCascadeResult,
+  StressMitigation,
   StressScenarioId,
 } from '../physics/stressScenarios';
 import type { BuilderEdgeRecord, BuilderNodeRecord } from '../physics/storage';
@@ -14,6 +16,7 @@ interface BuilderStressDrawerProps {
   hasActiveStress: boolean;
   onHighlightCascade: (result: StressCascadeResult | null) => void;
   onApplyScenario: (result: StressCascadeResult) => void;
+  onApplyFix: (fix: StressMitigation) => void;
   onRestoreBaseline: () => void;
   onClose: () => void;
 }
@@ -24,6 +27,7 @@ export function BuilderStressDrawer({
   hasActiveStress,
   onHighlightCascade,
   onApplyScenario,
+  onApplyFix,
   onRestoreBaseline,
   onClose,
 }: BuilderStressDrawerProps) {
@@ -32,6 +36,10 @@ export function BuilderStressDrawer({
   const result = useMemo(
     () => evaluateStressCascade(nodes, edges, selectedId),
     [edges, nodes, selectedId],
+  );
+  const mitigations = useMemo(
+    () => computeStressMitigations(nodes, edges, result),
+    [edges, nodes, result],
   );
 
   const selectScenario = (id: StressScenarioId) => {
@@ -157,6 +165,37 @@ export function BuilderStressDrawer({
             ))}
           </ul>
         </div>
+
+        {/* One-Click Auto-Fix Suggestions */}
+        {mitigations.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-emerald-800">
+              <Wrench className="h-3 w-3" />
+              One-Click Auto-Fix Suggestions
+            </div>
+            {mitigations.map((fix) => (
+              <div
+                key={fix.id}
+                className="flex items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/55 p-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900">{fix.title}</div>
+                  <div className="mt-0.5 text-[10px] leading-snug text-slate-600">{fix.description}</div>
+                  <span className="mt-1 inline-block font-mono text-[9.5px] font-semibold text-emerald-700">
+                    {fix.impactLabel}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onApplyFix(fix)}
+                  className="shrink-0 rounded-md bg-emerald-700 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                >
+                  Apply Fix
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="flex items-center gap-2">
           <button

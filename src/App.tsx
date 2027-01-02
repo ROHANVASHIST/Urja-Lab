@@ -5,6 +5,7 @@
 
 import {
   Activity,
+  BookOpen,
   Camera,
   ChevronDown,
   ChevronLeft,
@@ -34,6 +35,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { FaultEventRecord, ReplayFrame } from './components/FaultTransientReplay';
 import type { InspectorTab } from './components/InspectorPanel';
 import { LandingPage } from './components/LandingPage';
+import { LabCutawayLessonOverlay } from './components/LabCutawayLessonOverlay';
 import { UrjaLabLogo } from './components/UrjaLabLogo';
 import { SYSTEM_LIST, SYSTEM_MODULES } from './physics/catalogue';
 import {
@@ -178,6 +180,8 @@ export default function App() {
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourStep, setTourStep] = useState(0);
+  const [lessonOpen, setLessonOpen] = useState(false);
+  const [lessonStep, setLessonStep] = useState(0);
   const tourAutoCheckedRef = useRef(false);
 
   const activeModule = SYSTEM_MODULES[systemId];
@@ -1290,6 +1294,30 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      const next = !lessonOpen;
+                      setLessonOpen(next);
+                      if (next) {
+                        setTourOpen(false);
+                        setCutaway(true);
+                        setLessonStep(0);
+                        const first = activeModule.parts[0];
+                        if (first) handleSelectPart(first.id);
+                      }
+                    }}
+                    className={`hidden sm:inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      lessonOpen
+                        ? 'border-indigo-700 bg-indigo-700 text-white'
+                        : 'border-slate-200 bg-white/92 text-slate-700 hover:bg-white'
+                    }`}
+                    title="Launch guided cutaway lesson for this energy system"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Lessons
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLessonOpen(false);
                       setTourStep(0);
                       setTourOpen((o) => !o);
                     }}
@@ -1646,6 +1674,21 @@ export default function App() {
                   onFinish={handleFinishTour}
                 />
               </Suspense>
+            )}
+
+            {/* Guided System Cutaway Lessons */}
+            {lessonOpen && (
+              <LabCutawayLessonOverlay
+                module={activeModule}
+                output={currentOutput}
+                stepIndex={lessonStep}
+                onStepChange={(idx) => {
+                  setLessonStep(idx);
+                  const part = activeModule.parts[idx];
+                  if (part) handleSelectPart(part.id);
+                }}
+                onClose={() => setLessonOpen(false)}
+              />
             )}
           </div>
         )}

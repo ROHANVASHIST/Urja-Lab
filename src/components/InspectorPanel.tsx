@@ -258,12 +258,46 @@ export function InspectorPanel({
                       );
                     }
 
+                    const hasPinnedBaseline =
+                      baselineSnapshot !== null && baselineSnapshot.systemId === module.id;
+                    const refVal = hasPinnedBaseline
+                      ? (baselineSnapshot.params[p.id] ?? p.defaultValue)
+                      : p.defaultValue;
+                    const diff = val - refVal;
+                    const hasDiff = Math.abs(diff) >= p.step * 0.5;
+                    const deltaLabel = (() => {
+                      if (!hasDiff) return null;
+                      const sign = diff > 0 ? '+' : '';
+                      const decimals = p.step < 0.1 ? 2 : p.step < 1 ? 1 : 0;
+                      if (Math.abs(refVal) >= 1 && Math.abs(diff / refVal) >= 0.01 && Math.abs(diff / refVal) <= 9.99) {
+                        const pct = (diff / refVal) * 100;
+                        return `${sign}${pct.toFixed(0)}%`;
+                      }
+                      return `${sign}${diff.toFixed(decimals)}`;
+                    })();
+
                     return (
                       <div key={p.id} className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <label htmlFor={`param-${p.id}`} className="text-xs font-medium text-slate-800 truncate">
-                            {p.label}{' '}
-                            <span className="font-serif italic text-slate-500">({p.symbol})</span>
+                          <label htmlFor={`param-${p.id}`} className="text-xs font-medium text-slate-800 truncate flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">
+                              {p.label}{' '}
+                              <span className="font-serif italic text-slate-500">({p.symbol})</span>
+                            </span>
+                            {hasDiff && deltaLabel && (
+                              <button
+                                type="button"
+                                onClick={() => onParamChange(p.id, refVal)}
+                                title={`Click to revert to ${hasPinnedBaseline ? 'baseline' : 'default'} (${refVal} ${p.unit})`}
+                                className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9.5px] font-semibold tabular-nums cursor-pointer transition-colors ${
+                                  diff > 0
+                                    ? 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                    : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                }`}
+                              >
+                                {deltaLabel}
+                              </button>
+                            )}
                           </label>
                           <div className="flex items-center gap-1 shrink-0">
                             <input
